@@ -1,0 +1,72 @@
+# Python caches & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local virtual environments
+.venv/
+venv/
+env/
+
+# IDE & OS clutter
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Machine-local virtual environment mappings (never commit local paths)
+configs/env.local.yaml
+
+# Local locks, probes & MLflow sync state
+.exp_manager.lock
+.doctor_write_probe
+tracking/
+*.log
+
+# MLflow local storage (keep placeholder)
+mlflow_storage/*
+!mlflow_storage/.gitkeep
+
+# Demo isolated workspace
+demo_workspace/
+
+# Data directory (keep README and splits placeholder)
+# `data/splits/*` is ignored by default to avoid accidentally committing sensitive sample IDs.
+# To commit a public, non-sensitive split manifest, stage it explicitly with `git add -f`.
+data/*
+!data/README.md
+!data/splits/
+data/splits/*
+!data/splits/.gitkeep
+
+# Experiment runtime outputs (keep placeholder)
+runs/*
+!runs/.gitkeep
+
+# Model weights, serialized objects & checkpoints
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.bin
+*.joblib
+*.h5
+*.hdf5
+*.pkl
+
+# Local secrets / environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key

@@ -1,0 +1,12 @@
+# Core client dependency (minimal — training envs do NOT require mlflow!)
+# Pure-stdlib REST v2.0 fallback works even if mlflow is not installed.
+PyYAML>=6.0
+
+# Optional: MLflow Tracking Server & native Python client (install in dedicated mlflow-server env)
+# mlflow>=2.14
+
+# Optional: system resource metrics (CPU / RAM / CUDA memory)
+# psutil>=5.9
+
+# Optional: test runner (unittest works out of the box without pytest)
+# pytest>=8.0

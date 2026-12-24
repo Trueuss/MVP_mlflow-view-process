@@ -1,0 +1,28 @@
+# Multi-Model Registry (Single Source of Truth)
+#
+# Rules:
+#   1. Every model used in experiments lives in a single fixed folder under `models/<model_id>/`.
+#   2. Never duplicate a model directory (e.g., `models/my_model_v2/`) for hyperparameter sweeps or ablations.
+#      Modify in-place via config flags (`configs/experiments/*.yaml`) and track revisions with Git commits.
+#   3. Do NOT put machine-local virtual environment paths here. Reference logical env names and map them
+#      in `configs/env.local.yaml` (copied from `configs/env.local.yaml.example`, gitignored).
+#
+# Example:
+# models:
+#   baseline_a:
+#     code_dir: "models/baseline_a"
+#     entrypoint: "models/baseline_a/train.py"
+#     env: "env_model_a"          # logical name resolved via configs/env.local.yaml
+#     role: "baseline"            # baseline | competitor | proposed
+#     modifiable: false           # read-only reference baseline
+#     description: "Official baseline model"
+#
+#   my_model:
+#     code_dir: "models/my_model"
+#     entrypoint: "models/my_model/train.py"
+#     env: "env_model_b"
+#     role: "proposed"
+#     modifiable: true            # iterate in-place under models/my_model/
+#     description: "Proposed architecture"
+
+models: {}

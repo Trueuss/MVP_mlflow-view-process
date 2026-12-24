@@ -1,0 +1,33 @@
+# Experiment Configuration Template
+# Store all experiment & ablation configs under `configs/experiments/`.
+project: "MyResearch"
+experiment: "Model-Ablation"
+model_id: "my_model"
+
+protocol:
+  dataset: "Dataset_A"
+  dataset_version: "v1.0"
+  split_name: "default_80_10_10"
+  split_digest: "replace_with_compute_split_digest"
+  task_type: "classification"
+  protocol_id: "protocol_v1"
+  training_budget: "epochs=50"
+  sampling_strategy: "standard"
+  primary_metric: "val_f1"
+  higher_is_better: true
+
+training:
+  seed: 42
+  epochs: 50
+  batch_size: 32
+  lr: 0.001
+  optimizer: "AdamW"
+  weight_decay: 0.0001
+
+retention:
+  is_ablation: false
+  is_formal_paper: false
+  retain_checkpoint: false
+  retention_reason: ""
+
+notes: "Copy into configs/experiments/<name>.yaml and pass to scripts/run_model.py or your training script."

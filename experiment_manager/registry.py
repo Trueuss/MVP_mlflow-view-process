@@ -1,0 +1,628 @@
+"""Append-only experiment registry, comparability grouping, verdicts, and multi-seed summary."""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import statistics
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from .utils import (
+    append_jsonl,
+    atomic_write_json,
+    format_exp_id,
+    generate_run_uid,
+    is_finite_number,
+    load_tracking_config,
+    now_iso,
+    parse_exp_id,
+    read_jsonl,
+    resolve_workspace_root,
+    sanitize_dict,
+    sanitize_metrics,
+    workspace_lock,
+)
+
+VALID_STATUSES = frozenset({"running", "completed", "failed", "interrupted", "invalid"})
+VALID_VERDICTS = frozenset({"baseline", "keep", "discard"})
+IMMUTABLE_AMENDMENT_KEYS = frozenset({"exp_id", "run_uid", "timestamp", "project_id"})
+
+
+def build_comparability_profile(
+    record_like: Mapping[str, Any],
+) -> tuple[dict[str, Any], str, str]:
+    """Build deterministic comparability profile covering all 8 fairness dimensions.
+
+    Returns `(comparability_dict, group_key, group_label)`.
+    Experiments differing on ANY comparability dimension receive distinct group keys
+    so they are never ranked against each other.
+    """
+    params = record_like.get("params") or {}
+    if not isinstance(params, Mapping):
+        params = {}
+
+    project_id = str(record_like.get("project_id") or record_like.get("project") or "MyResearch")
+    dataset = str(record_like.get("dataset") or "default_dataset")
+    dataset_version = str(record_like.get("dataset_version") or "v1")
+    split_name = str(record_like.get("split_name") or "default_split")
+    split_digest = str(record_like.get("split_digest") or "unspecified")
+    task_type = str(record_like.get("task_type") or "generic")
+    protocol_id = str(record_like.get("protocol_id") or "protocol_v1")
+    primary_metric = str(record_like.get("primary_metric") or "val_metric")
+    higher_is_better = bool(record_like.get("higher_is_better", True))
+
+    training_budget = str(
+        record_like.get("training_budget")
+        or (f"epochs={params['epochs']}" if "epochs" in params else "unspecified")
+    )
+    sampling_strategy = str(
+        record_like.get("sampling_strategy") or params.get("sampling_strategy") or "default"
+    )
+
+    if record_like.get("seed_strategy"):
+        seed_strategy = str(record_like["seed_strategy"])
+    elif record_like.get("is_multiseed_summary"):
+        seeds = record_like.get("seeds") or []
+        seed_strategy = "multi:" + ",".join(str(s) for s in sorted(seeds))
+    elif "seed" in record_like and record_like["seed"] is not None:
+        seed_strategy = f"single:{record_like['seed']}"
+    elif "seed" in params and params["seed"] is not None:
+        seed_strategy = f"single:{params['seed']}"
+    else:
+        seed_strategy = "single:unspecified"
+
+    custom_group = str(record_like.get("custom_group") or "").strip()
+
+    profile = {
+        "project_id": project_id,
+        "dataset": dataset,
+        "dataset_version": dataset_version,
+        "split_name": split_name,
+        "split_digest": split_digest,
+        "task_type": task_type,
+        "protocol_id": protocol_id,
+        "primary_metric": primary_metric,
+        "higher_is_better": higher_is_better,
+        "training_budget": training_budget,
+        "sampling_strategy": sampling_strategy,
+        "seed_strategy": seed_strategy,
+    }
+    if custom_group:
+        profile["custom_group"] = custom_group
+
+    group_key = json.dumps(profile, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+    arrow = "↑" if higher_is_better else "↓"
+    label_parts = [
+        f"{dataset}@{dataset_version}",
+        split_name,
+        f"split={split_digest[:8]}",
+        task_type,
+        protocol_id,
+        training_budget,
+        f"sample={sampling_strategy}",
+        seed_strategy,
+    ]
+    if custom_group:
+        label_parts.append(custom_group)
+    group_label = f"{' / '.join(label_parts)} · {primary_metric} {arrow}"
+    return profile, group_key, group_label
+
+
+def _default_round_records(
+    records: Sequence[Mapping[str, Any]],
+    group_key: str,
+) -> list[Mapping[str, Any]]:
+    """Return valid completed records in the current baseline round for `group_key`."""
+    collected: list[Mapping[str, Any]] = []
+    for old in reversed(records):
+        if old.get("group_key") != group_key:
+            continue
+        if old.get("status") != "completed":
+            continue
+        pm = old.get("primary_metric")
+        metrics = old.get("metrics") or {}
+        if not pm or not is_finite_number(metrics.get(pm)):
+            continue
+        collected.append(old)
+        if old.get("verdict") == "baseline":
+            break
+    collected.reverse()
+    return collected
+
+
+class ExperimentRegistry:
+    """Manages append-only JSONL ledger, amendments, sync state, and comparability verdicts."""
+
+    def __init__(
+        self,
+        workspace_root: str | Path | None = None,
+        config: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.workspace_root = resolve_workspace_root(workspace_root)
+        self.config = dict(config) if config is not None else load_tracking_config(self.workspace_root)
+        self.ledger_file = self.workspace_root / "experiments.jsonl"
+        self.amendments_file = self.workspace_root / "experiments_amendments.jsonl"
+        self.sync_state_file = self.workspace_root / "tracking" / "sync_state.json"
+
+    def ensure_initialized(self) -> None:
+        """Ensure ledger file exists (empty if new workspace)."""
+        self.workspace_root.mkdir(parents=True, exist_ok=True)
+        if not self.ledger_file.exists():
+            self.ledger_file.write_text("", encoding="utf-8")
+
+    def load_raw_records(self) -> list[dict[str, Any]]:
+        """Load immutable raw experiment records from experiments.jsonl."""
+        return read_jsonl(self.ledger_file)
+
+    def load_amendments(self) -> list[dict[str, Any]]:
+        """Load append-only post-hoc amendment records."""
+        return read_jsonl(self.amendments_file)
+
+    def load_sync_state(self) -> dict[str, dict[str, Any]]:
+        """Load sync_state.json mapping run_uid -> MLflow sync metadata."""
+        if not self.sync_state_file.is_file():
+            return {}
+        try:
+            data = json.loads(self.sync_state_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k): dict(v) for k, v in data.items() if isinstance(v, dict)}
+        except (OSError, json.JSONDecodeError):
+            pass
+        return {}
+
+    def update_sync_state(self, run_uid: str, state_patch: Mapping[str, Any]) -> dict[str, Any]:
+        """Atomically merge sync state for a single run_uid."""
+        return self.batch_update_sync_state({run_uid: state_patch})[run_uid]
+
+    def batch_update_sync_state(
+        self,
+        patches: Mapping[str, Mapping[str, Any]],
+    ) -> dict[str, dict[str, Any]]:
+        """Atomically merge multiple run_uid sync states in a single file write."""
+        if not patches:
+            return {}
+        with workspace_lock(self.workspace_root):
+            state = self.load_sync_state()
+            ts = now_iso()
+            updated: dict[str, dict[str, Any]] = {}
+            for run_uid, patch in patches.items():
+                if not run_uid:
+                    continue
+                current = dict(state.get(run_uid, {}))
+                current.update(dict(patch))
+                current["updated_at"] = ts
+                state[run_uid] = current
+                updated[run_uid] = current
+            atomic_write_json(self.sync_state_file, state)
+            return updated
+
+    def load_records(
+        self,
+        *,
+        apply_amendments: bool = True,
+        merge_sync_state: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Load records with optional non-destructive amendments and sync state overlay."""
+        records = [copy.deepcopy(r) for r in self.load_raw_records()]
+        if not records:
+            return []
+
+        if apply_amendments:
+            amendments = self.load_amendments()
+            by_exp = {r.get("exp_id"): r for r in records if r.get("exp_id")}
+            for amend in amendments:
+                target_id = amend.get("target_exp_id")
+                target = by_exp.get(target_id)
+                if target is None:
+                    continue
+                updates = amend.get("updates") or {}
+                if isinstance(updates, Mapping):
+                    for key, value in updates.items():
+                        if key in IMMUTABLE_AMENDMENT_KEYS:
+                            continue
+                        target[key] = copy.deepcopy(value)
+                target.setdefault("_amendments", []).append(
+                    {
+                        "timestamp": amend.get("timestamp"),
+                        "reason": amend.get("reason", ""),
+                        "fields": sorted(updates.keys()) if isinstance(updates, Mapping) else [],
+                    }
+                )
+
+        if merge_sync_state:
+            sync_state = self.load_sync_state()
+            for r in records:
+                run_uid = r.get("run_uid")
+                if run_uid and run_uid in sync_state:
+                    s = sync_state[run_uid]
+                    if s.get("mlflow_run_id"):
+                        r["mlflow_run_id"] = s["mlflow_run_id"]
+                    if s.get("mlflow_experiment_id"):
+                        r["mlflow_experiment_id"] = s["mlflow_experiment_id"]
+                    if s.get("sync_status"):
+                        r["sync_status"] = s["sync_status"]
+                    if s.get("mlflow_run_url"):
+                        r["mlflow_run_url"] = s["mlflow_run_url"]
+        return records
+
+    def get_record(
+        self,
+        *,
+        exp_id: str | None = None,
+        run_uid: str | None = None,
+        apply_amendments: bool = True,
+        merge_sync_state: bool = True,
+    ) -> dict[str, Any] | None:
+        """Look up a single record by exp_id or run_uid."""
+        for r in self.load_records(
+            apply_amendments=apply_amendments, merge_sync_state=merge_sync_state
+        ):
+            if exp_id and r.get("exp_id") == exp_id:
+                return r
+            if run_uid and r.get("run_uid") == run_uid:
+                return r
+        return None
+
+    def commit_record(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        is_baseline: bool = False,
+        validate_parent: bool = True,
+    ) -> tuple[dict[str, Any], bool]:
+        """Atomically assign exp_id, judge verdict within comparability group, and append.
+
+        Idempotent on `run_uid`: if a record with the same `run_uid` already exists,
+        returns `(existing_record, False)` without appending a duplicate line.
+        """
+        run_uid = str(payload.get("run_uid") or generate_run_uid())
+        default_min_delta = float(self.config.get("verdict", {}).get("min_delta", 0.0))
+
+        with workspace_lock(self.workspace_root):
+            self.ensure_initialized()
+            records = self.load_records(apply_amendments=True, merge_sync_state=False)
+
+            for existing in records:
+                if existing.get("run_uid") == run_uid:
+                    return existing, False
+
+            parent_id = payload.get("parent_id") or None
+            parent_record: dict[str, Any] | None = None
+            if parent_id:
+                parent_record = next((r for r in records if r.get("exp_id") == parent_id), None)
+                if parent_record is None and validate_parent:
+                    raise ValueError(f"Parent experiment does not exist: {parent_id}")
+
+            status = str(payload.get("status") or "completed").lower()
+            if status not in VALID_STATUSES:
+                raise ValueError(f"Invalid experiment status: {status!r}")
+
+            primary_metric = str(payload.get("primary_metric") or "val_metric")
+            higher_is_better = bool(payload.get("higher_is_better", True))
+            valid_metrics, invalid_metrics = sanitize_metrics(payload.get("metrics"))
+
+            error_type = str(payload.get("error_type") or "")
+            error_message = str(payload.get("error_message") or "")
+            error_stage = str(payload.get("error_stage") or "")
+
+            if status == "completed":
+                if primary_metric in invalid_metrics:
+                    status = "invalid"
+                    error_type = error_type or "NonFinitePrimaryMetric"
+                    error_message = error_message or (
+                        f"Primary metric '{primary_metric}' is non-finite: "
+                        f"{invalid_metrics[primary_metric]}"
+                    )
+                    error_stage = error_stage or "validation"
+                elif primary_metric not in valid_metrics:
+                    status = "invalid"
+                    error_type = error_type or "MissingPrimaryMetric"
+                    error_message = error_message or (
+                        f"Primary metric '{primary_metric}' is missing from reported metrics."
+                    )
+                    error_stage = error_stage or "validation"
+
+            comparability, group_key, group_label = build_comparability_profile(
+                {
+                    **dict(payload),
+                    "primary_metric": primary_metric,
+                    "higher_is_better": higher_is_better,
+                }
+            )
+
+            next_num = max((parse_exp_id(r.get("exp_id")) for r in records), default=0) + 1
+            exp_id = format_exp_id(next_num)
+
+            verdict: str | None = None
+            improved = False
+            baseline_id: str | None = None
+            delta_baseline: float | None = None
+            delta_parent: float | None = None
+            min_delta = max(0.0, float(payload.get("min_delta", default_min_delta)))
+
+            if status == "completed":
+                score = valid_metrics[primary_metric]
+                round_records = _default_round_records(records, group_key)
+                if is_baseline or not round_records:
+                    verdict = "baseline"
+                    baseline_id = exp_id
+                    delta_baseline = 0.0
+                    improved = False
+                else:
+                    base_rec = round_records[0]
+                    baseline_id = base_rec.get("exp_id")
+                    base_score = float(base_rec["metrics"][primary_metric])
+                    prev_scores = [float(r["metrics"][primary_metric]) for r in round_records]
+                    best_prev = max(prev_scores) if higher_is_better else min(prev_scores)
+                    gain = (score - best_prev) if higher_is_better else (best_prev - score)
+                    # Strictly greater than min_delta; exact ties are discard.
+                    improved = gain > min_delta
+                    verdict = "keep" if improved else "discard"
+                    delta_baseline = round(score - base_score, 10)
+
+                if parent_record is not None:
+                    p_metrics = parent_record.get("metrics") or {}
+                    if (
+                        parent_record.get("primary_metric") == primary_metric
+                        and is_finite_number(p_metrics.get(primary_metric))
+                    ):
+                        delta_parent = round(score - float(p_metrics[primary_metric]), 10)
+
+            sensitive_keys = self.config.get("artifacts", {}).get("sensitive_param_keys")
+            sanitized_params = sanitize_dict(payload.get("params") or {}, sensitive_keys=sensitive_keys)
+
+            is_ablation = bool(payload.get("is_ablation", False))
+            is_formal_paper = bool(payload.get("is_formal_paper", False))
+            retention_reason = str(payload.get("retention_reason") or "")
+            retain_checkpoint = bool(payload.get("retain_checkpoint", False)) or is_ablation or is_formal_paper
+            protected = bool(payload.get("protected", False)) or retain_checkpoint
+
+            if is_formal_paper and not retention_reason:
+                retention_reason = "formal_paper"
+            elif is_ablation and not retention_reason:
+                retention_reason = "ablation_study"
+
+            sync_status = str(payload.get("sync_status") or "pending_sync")
+            mlflow_run_id = str(payload.get("mlflow_run_id") or "")
+            mlflow_experiment_id = str(payload.get("mlflow_experiment_id") or "")
+            mlflow_run_url = str(payload.get("mlflow_run_url") or "")
+
+            project = str(payload.get("project") or comparability["project_id"])
+            record: dict[str, Any] = {
+                "exp_id": exp_id,
+                "run_uid": run_uid,
+                "project_id": comparability["project_id"],
+                "project": project,
+                "experiment": str(payload.get("experiment") or "Default"),
+                "batch_id": str(payload.get("batch_id") or ""),
+                "parent_id": parent_id,
+                "baseline_id": baseline_id,
+                "model": str(payload.get("model") or payload.get("model_name") or "unspecified"),
+                "dataset": comparability["dataset"],
+                "dataset_version": comparability["dataset_version"],
+                "split_name": comparability["split_name"],
+                "split_digest": comparability["split_digest"],
+                "task_type": comparability["task_type"],
+                "protocol_id": comparability["protocol_id"],
+                "training_budget": comparability["training_budget"],
+                "sampling_strategy": comparability["sampling_strategy"],
+                "seed_strategy": comparability["seed_strategy"],
+                "seed": payload.get("seed"),
+                "comparability": comparability,
+                "group_key": group_key,
+                "group_label": group_label,
+                "hypothesis": str(payload.get("hypothesis") or ""),
+                "change": str(payload.get("change") or ""),
+                "params": sanitized_params,
+                "metrics": valid_metrics,
+                "invalid_metrics": invalid_metrics,
+                "primary_metric": primary_metric,
+                "higher_is_better": higher_is_better,
+                "min_delta": min_delta,
+                "best_epoch": payload.get("best_epoch"),
+                "status": status,
+                "verdict": verdict,
+                "improved": improved,
+                "delta_baseline": delta_baseline,
+                "delta_parent": delta_parent,
+                "is_multiseed_summary": bool(payload.get("is_multiseed_summary", False)),
+                "seed_summary": payload.get("seed_summary"),
+                "member_exp_ids": list(payload.get("member_exp_ids") or []),
+                "analysis": str(payload.get("analysis") or ""),
+                "next_step": str(payload.get("next_step") or ""),
+                "notes": str(payload.get("notes") or ""),
+                "error_type": error_type,
+                "error_message": error_message,
+                "error_stage": error_stage,
+                "start_time": str(payload.get("start_time") or now_iso()),
+                "end_time": str(payload.get("end_time") or now_iso()),
+                "duration_sec": (
+                    round(float(payload["duration_sec"]), 4)
+                    if payload.get("duration_sec") is not None
+                    else None
+                ),
+                "timestamp": now_iso(),
+                "git_commit": str(payload.get("git_commit") or "no-git"),
+                "git_dirty": bool(payload.get("git_dirty", False)),
+                "code_digest": str(payload.get("code_digest") or ""),
+                "checkpoint_path": str(payload.get("checkpoint_path") or ""),
+                "retain_checkpoint": retain_checkpoint,
+                "retention_reason": retention_reason,
+                "protected": protected,
+                "is_ablation": is_ablation,
+                "is_formal_paper": is_formal_paper,
+                "depends_on_checkpoints": list(payload.get("depends_on_checkpoints") or []),
+                "result_path": str(payload.get("result_path") or ""),
+                "run_dir": str(payload.get("run_dir") or ""),
+                "mlflow_run_id": mlflow_run_id,
+                "mlflow_experiment_id": mlflow_experiment_id,
+                "mlflow_run_url": mlflow_run_url,
+                "sync_status": sync_status,
+                "imported": bool(payload.get("imported", False)),
+                "source_ref": str(payload.get("source_ref") or ""),
+            }
+
+            append_jsonl(self.ledger_file, record)
+
+            # Mirror initial sync state cleanly without blocking ledger append.
+            if sync_status or mlflow_run_id:
+                state = self.load_sync_state()
+                state[run_uid] = {
+                    "exp_id": exp_id,
+                    "mlflow_run_id": mlflow_run_id,
+                    "mlflow_experiment_id": mlflow_experiment_id,
+                    "mlflow_run_url": mlflow_run_url,
+                    "sync_status": sync_status,
+                    "updated_at": now_iso(),
+                }
+                atomic_write_json(self.sync_state_file, state)
+
+            return record, True
+
+    def add_amendment(
+        self,
+        target_exp_id: str,
+        updates: Mapping[str, Any],
+        *,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """Append a non-destructive amendment without modifying original ledger rows."""
+        filtered = {
+            k: copy.deepcopy(v)
+            for k, v in updates.items()
+            if k not in IMMUTABLE_AMENDMENT_KEYS
+        }
+        if not filtered:
+            raise ValueError("Amendment contains no mutable fields.")
+
+        with workspace_lock(self.workspace_root):
+            records = self.load_raw_records()
+            if not any(r.get("exp_id") == target_exp_id for r in records):
+                raise ValueError(f"Experiment not found for amendment: {target_exp_id}")
+
+            amendment = {
+                "amendment_id": f"amend_{generate_run_uid()}",
+                "target_exp_id": target_exp_id,
+                "timestamp": now_iso(),
+                "reason": reason,
+                "updates": filtered,
+            }
+            append_jsonl(self.amendments_file, amendment)
+            return amendment
+
+    def aggregate_multiseed(
+        self,
+        exp_ids: Sequence[str],
+        *,
+        run_uid: str | None = None,
+        change: str = "",
+        hypothesis: str = "",
+        parent_id: str | None = None,
+        is_baseline: bool = False,
+        notes: str = "",
+        is_formal_paper: bool = False,
+        retain_checkpoint: bool = False,
+        retention_reason: str = "",
+    ) -> tuple[dict[str, Any], bool]:
+        """Aggregate multiple completed single-seed runs into a comparable summary record."""
+        if not exp_ids:
+            raise ValueError("exp_ids must not be empty.")
+        records = self.load_records()
+        by_id = {r["exp_id"]: r for r in records}
+        members: list[dict[str, Any]] = []
+        for eid in exp_ids:
+            rec = by_id.get(eid)
+            if rec is None:
+                raise ValueError(f"Experiment not found: {eid}")
+            if rec.get("status") != "completed":
+                raise ValueError(f"Cannot aggregate non-completed experiment {eid} ({rec.get('status')})")
+            pm = rec.get("primary_metric")
+            if not is_finite_number((rec.get("metrics") or {}).get(pm)):
+                raise ValueError(f"Experiment {eid} lacks finite primary metric '{pm}'")
+            members.append(rec)
+
+        ref = members[0]
+        check_fields = (
+            "project_id",
+            "dataset",
+            "dataset_version",
+            "split_name",
+            "split_digest",
+            "task_type",
+            "protocol_id",
+            "primary_metric",
+            "higher_is_better",
+            "training_budget",
+            "sampling_strategy",
+        )
+        for m in members[1:]:
+            diffs = [f for f in check_fields if m.get(f) != ref.get(f)]
+            if diffs:
+                raise ValueError(
+                    f"Incompatible experiments for multi-seed summary ({m['exp_id']} vs {ref['exp_id']}): {diffs}"
+                )
+
+        metric_keys = sorted({k for m in members for k in (m.get("metrics") or {}).keys()})
+        summary_stats: dict[str, dict[str, Any]] = {}
+        mean_metrics: dict[str, float] = {}
+        for key in metric_keys:
+            vals = [
+                float(m["metrics"][key])
+                for m in members
+                if key in (m.get("metrics") or {}) and is_finite_number(m["metrics"][key])
+            ]
+            if not vals:
+                continue
+            mean_v = statistics.fmean(vals)
+            std_v = statistics.stdev(vals) if len(vals) > 1 else 0.0
+            if not (math.isfinite(mean_v) and math.isfinite(std_v)):
+                continue
+            mean_metrics[key] = mean_v
+            summary_stats[key] = {
+                "mean": mean_v,
+                "std": std_v,
+                "n_valid": len(vals),
+                "min": min(vals),
+                "max": max(vals),
+            }
+
+        seeds = [m.get("seed") if m.get("seed") is not None else m["exp_id"] for m in members]
+        seed_label = "multi:" + ",".join(str(s) for s in sorted(seeds, key=lambda x: str(x)))
+        summary_payload = {
+            "run_uid": run_uid or f"multiseed_{generate_run_uid()}",
+            "project_id": ref["project_id"],
+            "project": ref["project"],
+            "experiment": ref["experiment"],
+            "parent_id": parent_id,
+            "model": ref["model"],
+            "dataset": ref["dataset"],
+            "dataset_version": ref["dataset_version"],
+            "split_name": ref["split_name"],
+            "split_digest": ref["split_digest"],
+            "task_type": ref["task_type"],
+            "protocol_id": ref["protocol_id"],
+            "training_budget": ref["training_budget"],
+            "sampling_strategy": ref["sampling_strategy"],
+            "seed_strategy": seed_label,
+            "hypothesis": hypothesis or ref.get("hypothesis", ""),
+            "change": change or f"Multi-seed summary ({', '.join(exp_ids)})",
+            "params": ref.get("params", {}),
+            "metrics": mean_metrics,
+            "primary_metric": ref["primary_metric"],
+            "higher_is_better": ref["higher_is_better"],
+            "status": "completed",
+            "is_multiseed_summary": True,
+            "seed_summary": summary_stats,
+            "member_exp_ids": list(exp_ids),
+            "notes": notes,
+            "is_formal_paper": is_formal_paper,
+            "retain_checkpoint": retain_checkpoint,
+            "retention_reason": retention_reason,
+            "git_commit": ref.get("git_commit", "no-git"),
+            "code_digest": ref.get("code_digest", ""),
+            "sync_status": "pending_sync",
+        }
+        return self.commit_record(summary_payload, is_baseline=is_baseline)

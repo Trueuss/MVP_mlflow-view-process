@@ -1,0 +1,115 @@
+"""Unified multi-model / multi-virtualenv experiment launcher.
+
+Reads `configs/models.yaml` and `configs/env.local.yaml`, validates that the model
+lives in its registered `models/<model_id>/` directory, resolves its Python executable,
+injects `PYTHONPATH` and `EXP_*` context variables, and executes the entrypoint.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from experiment_manager.utils import configure_utf8_console, load_tracking_config, resolve_workspace_root
+from experiment_manager.workspace import load_models_registry, resolve_model_spec
+
+
+def main(argv: list[str] | None = None) -> int:
+    configure_utf8_console()
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    extra_args: list[str] = []
+    if "--" in raw_argv:
+        sep = raw_argv.index("--")
+        extra_args = raw_argv[sep + 1 :]
+        raw_argv = raw_argv[:sep]
+
+    parser = argparse.ArgumentParser(
+        description="Launch a registered model in its dedicated virtual environment."
+    )
+    parser.add_argument("--workspace", default=None, help="Workspace root directory.")
+    parser.add_argument("--model", default=None, help="Registered model_id from configs/models.yaml.")
+    parser.add_argument("--list", action="store_true", help="List registered models and exit.")
+    parser.add_argument("--config", default=None, help="Optional experiment YAML path passed via --config / EXP_CONFIG_PATH.")
+    parser.add_argument("--tracking-uri", default=None, help="Optional MLflow Tracking URI override.")
+    parser.add_argument("--dry-run", action="store_true", help="Print resolved command and env without running.")
+    parser.add_argument("--json", action="store_true", help="Output structured JSON for --list or --dry-run.")
+    args = parser.parse_args(raw_argv)
+
+    ws = resolve_workspace_root(args.workspace)
+    cfg = load_tracking_config(ws)
+
+    if args.list:
+        models = load_models_registry(ws)
+        if args.json:
+            print(json.dumps(models, ensure_ascii=False, indent=2))
+        elif not models:
+            print("No models registered in configs/models.yaml yet.")
+        else:
+            for mid, spec in sorted(models.items()):
+                print(
+                    f"  {mid} | role={spec.get('role', 'proposed')} | "
+                    f"env={spec.get('env', 'default')} | modifiable={spec.get('modifiable', True)} | "
+                    f"entry={spec.get('entrypoint', '')}"
+                )
+        return 0
+
+    if not args.model:
+        parser.error("--model is required (or pass --list to inspect registered models).")
+
+    spec = resolve_model_spec(args.model, workspace_root=ws, config=cfg)
+
+    cmd = [spec["python_exe"], str(spec["entrypoint"])]
+    if args.config:
+        cfg_path = Path(args.config)
+        resolved_cfg = (cfg_path if cfg_path.is_absolute() else (ws / cfg_path)).resolve()
+        cmd.extend(["--config", str(resolved_cfg)])
+    else:
+        resolved_cfg = None
+    cmd.extend(extra_args)
+
+    env = dict(os.environ)
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{ws}{os.pathsep}{existing_pp}" if existing_pp else str(ws)
+    env["EXP_MANAGER_ROOT"] = str(ws)
+    env["EXP_MODEL_ID"] = spec["model_id"]
+    env["EXP_MODEL_ROLE"] = spec["role"]
+    env["EXP_MODEL_MODIFIABLE"] = str(spec["modifiable"]).lower()
+    tracking_uri = args.tracking_uri or str(cfg.get("mlflow", {}).get("tracking_uri") or "http://127.0.0.1:5000")
+    env["EXP_TRACKING_URI"] = tracking_uri
+    if resolved_cfg is not None:
+        env["EXP_CONFIG_PATH"] = str(resolved_cfg)
+
+    if args.dry_run:
+        info = {
+            "model_id": spec["model_id"],
+            "role": spec["role"],
+            "modifiable": spec["modifiable"],
+            "env": spec["env"],
+            "python_exe": spec["python_exe"],
+            "code_dir": spec["code_dir_rel"],
+            "entrypoint": spec["entrypoint_rel"],
+            "command": cmd,
+            "cwd": str(ws),
+            "tracking_uri": tracking_uri,
+        }
+        if args.json:
+            print(json.dumps(info, ensure_ascii=False, indent=2))
+        else:
+            print(f"[DRY-RUN] model={info['model_id']} (role={info['role']}, env={info['env']})")
+            print(f"  cwd     : {info['cwd']}")
+            print(f"  command : {' '.join(cmd)}")
+        return 0
+
+    return subprocess.call(cmd, cwd=str(ws), env=env)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

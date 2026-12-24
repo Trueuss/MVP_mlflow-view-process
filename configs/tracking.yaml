@@ -1,0 +1,81 @@
+project:
+  name: "MyResearch"
+  experiment: "Default"
+  protocol_id: "protocol_v1"
+
+workspace:
+  # Whitelisted top-level directories enforced by scripts/doctor.py
+  allowed_top_level_dirs:
+    - "configs"
+    - "data"
+    - "models"
+    - "experiment_manager"
+    - "scripts"
+    - "runs"
+    - "mlflow_storage"
+    - "examples"
+    - "tests"
+    - "docs"
+  # strict | warn | off (enforced automatically once configs/models.yaml has entries)
+  model_registry_mode: "strict"
+  require_model_under_models_dir: true
+
+mlflow:
+  enabled: true
+  tracking_uri: "http://127.0.0.1:5000"
+  host: "127.0.0.1"
+  port: 5000
+  connect_timeout_sec: 1.5
+  request_timeout_sec: 10.0
+  enable_system_metrics: true
+  system_metrics_interval_sec: 10.0
+
+verdict:
+  min_delta: 0.0
+  warn_on_test_primary_metric: true
+
+artifacts:
+  # Never upload model weights or large binary dumps by default
+  blocked_extensions:
+    - ".pt"
+    - ".pth"
+    - ".ckpt"
+    - ".bin"
+    - ".safetensors"
+    - ".onnx"
+    - ".h5"
+    - ".pkl"
+    - ".joblib"
+  # Never upload sensitive data, patient info, or secrets
+  blocked_name_patterns:
+    - ".env"
+    - "secret"
+    - "credential"
+    - "token"
+    - "password"
+    - "patient"
+    - "clinical"
+    - "private"
+  sensitive_param_keys:
+    - "password"
+    - "secret"
+    - "token"
+    - "api_key"
+    - "apikey"
+    - "credential"
+    - "auth"
+    - "private_key"
+  max_artifact_size_mb: 25
+
+checkpoint:
+  dry_run_default: true
+  allowed_dirs:
+    - "runs"
+    - "checkpoints"
+  allowed_extensions:
+    - ".pt"
+    - ".pth"
+    - ".ckpt"
+    - ".bin"
+    - ".safetensors"
+  defer_pending_sync: true
