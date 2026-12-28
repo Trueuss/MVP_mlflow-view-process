@@ -1,10 +1,27 @@
-# AI Agent 科研实验管理系统（v0.1.0）
+# AI Agent 科研实验管理系统（v0.2.0）
 
 [English Documentation (README.en.md)](README.en.md) | [架构说明](docs/architecture.md) | [快速上手](docs/quickstart.md) | [评估协议](docs/experiment_protocol.md) | [Agent 工作流](docs/agent_workflow.md)
 
 一个**轻量、本地优先、零训练环境 MLflow 依赖**的科研实验管理模板。从 GitHub 拉下即可让任意 AI Agent 直接启用，并通过**固定文件夹契约 + 多模型注册表 + 跨虚拟环境启动器**防止长期迭代中目录失控、模型乱复制和环境冲突。
 
 ---
+
+## 保持母版纯净
+
+在母版根目录安装依赖后运行以下命令。请把父目录换成母版之外的位置。
+
+```powershell
+python scripts/check_clean.py --json
+python scripts/init_project.py --name MVP-Test --path E:\code
+Set-Location E:\code\MVP-Test
+python scripts/doctor.py --json
+```
+
+纯净检查只读，返回码 0 表示通过，1 表示发现问题。它检查 Git 改动、账本、模型登记、实验目录、本机映射和常见权重、数据库文件，跳过 Python 工具缓存。它不扫描文件内容中的敏感信息。实验副本含本机映射，日常自检应使用 `doctor.py`。
+
+初始化从 Git 工作区复制框架源码和指定模板文件，沿用母版跟踪配置，重设项目名和本机服务地址，生成空账本、看板、模型注册表和本机环境映射。目标目录必须不存在。新仓库为独立的 `main` 分支，无远程、无初始提交。检查文件后自行提交。若设置过 `EXP_MANAGER_ROOT`，请在运行实验前清除它或指向新项目。
+
+默认选择 5001–5100 中首个可绑定端口，不启动服务或预留端口。多个项目可能在服务关闭时选到同一端口，可用 `--port 5012` 显式区分。初始化不会安装模型或创建 Conda 环境。
 
 ## 核心特性
 
@@ -207,6 +224,6 @@ pytest -p no:cacheprovider tests -v
 
 ---
 
-## 边界说明（v0.1.0）
+## 边界说明（v0.2.0）
 
 刻意不包含自定义 Web 前端、Docker/K8s、云端存储、分布式调度、自动 HPO、LLM API 调用或向量数据库，保持系统长期稳定、精简、可读。

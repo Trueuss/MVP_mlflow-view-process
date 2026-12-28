@@ -1,10 +1,27 @@
-# AI Agent Research Experiment Manager (v0.1.0)
+# AI Agent Research Experiment Manager (v0.2.0)
 
 [中文文档 (README.md)](README.md) | [Architecture](docs/architecture.md) | [Quickstart](docs/quickstart.md) | [Protocol](docs/experiment_protocol.md) | [Agent Workflow](docs/agent_workflow.md)
 
 A **lightweight, local-first MLflow experiment manager** with **zero `mlflow` dependency inside training environments**. Designed so any AI Agent can `git clone` it and immediately run disciplined, comparable, multi-model research inside a **fixed workspace directory contract**.
 
 ---
+
+## Keep the template clean
+
+After installing dependencies, run these commands from the template root. Choose a parent directory outside the template.
+
+```powershell
+python scripts/check_clean.py --json
+python scripts/init_project.py --name MVP-Test --path E:\code
+Set-Location E:\code\MVP-Test
+python scripts/doctor.py --json
+```
+
+The read-only template audit exits with 0 on success and 1 on findings. It checks Git changes, the ledger, model registry, experiment directories, local mappings, common weights and database files. It skips Python tool caches and does not scan file contents for secrets. Use `doctor.py` for research copies, which intentionally contain local mappings.
+
+Initialization copies framework sources and selected template files from the Git working tree. It inherits tracking settings, sets the project name and local endpoint, creates empty dashboards, ledger and model registry, and generates a local environment mapping. The destination must be new. The independent Git repository starts on `main` without remotes or commits. Review files before committing. Clear any existing `EXP_MANAGER_ROOT` override or point it at the new project before training.
+
+The first available port in 5001–5100 is checked but not reserved. Use distinct values such as `--port 5012` for projects whose servers may be offline during setup. Initialization does not start MLflow, install models or create Conda environments.
 
 ## Key Features
 
@@ -190,6 +207,6 @@ pytest -p no:cacheprovider tests -v
 
 ---
 
-## Scope (v0.1.0)
+## Scope (v0.2.0)
 
 No custom web frontend, Docker/Kubernetes, cloud storage, distributed scheduler, auto-HPO, LLM API calls, or vector databases — intentionally kept small, predictable, and easy to audit.
