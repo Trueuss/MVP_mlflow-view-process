@@ -20,6 +20,8 @@ if str(ROOT) not in sys.path:
 
 from experiment_manager.utils import configure_utf8_console, load_tracking_config, resolve_workspace_root
 from experiment_manager.workspace import load_models_registry, resolve_model_spec
+from experiment_manager.evaluation_protocol import Protocol, check_run, digest, read_yaml, require, required
+from experiment_manager.registry import ExperimentRegistry
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -37,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workspace", default=None, help="Workspace root directory.")
     parser.add_argument("--model", default=None, help="Registered model_id from configs/models.yaml.")
     parser.add_argument("--list", action="store_true", help="List registered models and exit.")
+    parser.add_argument("--candidate", action="store_true", help="Validate the baseline without formal registration")
     parser.add_argument("--config", default=None, help="Optional experiment YAML path passed via --config / EXP_CONFIG_PATH.")
     parser.add_argument("--tracking-uri", default=None, help="Optional MLflow Tracking URI override.")
     parser.add_argument("--dry-run", action="store_true", help="Print resolved command and env without running.")
@@ -76,6 +79,25 @@ def main(argv: list[str] | None = None) -> int:
     cmd.extend(extra_args)
 
     env = dict(os.environ)
+    env["EXP_CANDIDATE"] = "1" if args.candidate else "0"
+    if required(ws) or args.candidate:
+        try:
+            live = Protocol(ws).admit(args.candidate)
+            require(resolved_cfg is not None and not extra_args, "Use --config without CLI training overrides")
+            run = read_yaml(resolved_cfg)
+            require(run.get("model_id", args.model) == args.model, "Model ID mismatch")
+            params = run["training"]
+            metrics = live.spec["evaluation"]
+            for k, v in {"protocol_id": live.id, "primary_metric": metrics["primary_metric"],
+                         "training_budget": f"epochs={live.spec['training']['fixed']['epochs']}",
+                         "higher_is_better": metrics["higher_is_better"]}.items():
+                require(run.get("protocol", {}).get(k, v) == v, f"Protocol mismatch: {k}")
+            check_run(live, ExperimentRegistry(ws).load_records(), args.model, params, params["seed"],
+                      run.get("modules"), run["resources"], args.candidate)
+            env["EXP_PROTOCOL_DIGEST"] = live.fingerprint
+            env["EXP_PLAN_DIGEST"] = digest([params, run.get("modules"), run["resources"]])
+        except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+            parser.error(f"Evaluation blocked: {exc}")
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{ws}{os.pathsep}{existing_pp}" if existing_pp else str(ws)
     env["EXP_MANAGER_ROOT"] = str(ws)

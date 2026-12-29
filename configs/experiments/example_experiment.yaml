@@ -3,26 +3,27 @@
 project: "MyResearch"
 experiment: "Model-Ablation"
 model_id: "my_model"
+hypothesis: "Check reproducibility under the selected evaluation protocol"
+change: "Baseline reproduction"
+modules: []
+resources:
+  parameter_count: 10000
 
 protocol:
   dataset: "Dataset_A"
-  dataset_version: "v1.0"
-  split_name: "default_80_10_10"
-  split_digest: "replace_with_compute_split_digest"
   task_type: "classification"
   protocol_id: "protocol_v1"
-  training_budget: "epochs=50"
+  training_budget: "epochs=2"
   sampling_strategy: "standard"
-  primary_metric: "val_f1"
+  primary_metric: "val_accuracy"
   higher_is_better: true
 
 training:
   seed: 42
-  epochs: 50
+  epochs: 2
   batch_size: 32
   lr: 0.001
   optimizer: "AdamW"
-  weight_decay: 0.0001
 
 retention:
   is_ablation: false

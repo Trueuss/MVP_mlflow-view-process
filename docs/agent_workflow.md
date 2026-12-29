@@ -6,6 +6,7 @@
 
 ```text
 1. 环境与目录自检  python scripts/doctor.py --json
+   先验收评测协议  python scripts/evaluation.py status（见 docs/evaluation.md，未冻结仅做准备与复现）
 2. 读规则与看板    AGENTS.md + docs/experiment_protocol.md + LEADERBOARD.md
 3. 查历史与失败    scripts/query_experiments.py --best / --verdict discard / --failed --json
 4. 定假设与改动    确定 parent_id、唯一核心改动 change、可验证假设 hypothesis
@@ -18,7 +19,10 @@
 ## 给新会话 Agent 的推荐提示词模板
 
 ```text
-请先阅读 AGENTS.md 与 LEADERBOARD.md，并运行 python scripts/doctor.py --json。
+先确认已进入独立科研项目，阅读 AGENTS.md、docs/evaluation.md 与 LEADERBOARD.md。
+运行 python scripts/doctor.py --json 和 python scripts/evaluation.py status。
+若未冻结，仅协助准备、诊断或复现候选，提交报告给研究者审核，禁止自行批准。
+冻结后，消融实验还需查询 --graph <exp_id> --json，核对可比条件和全部启用模块。
 通过 scripts/query_experiments.py --best --json 与 --failed --json 查清历史后，
 在已登记且可修改的 models/<model_id>/ 内就地开展单变量实验（严禁新建未登记目录），
 通过 scripts/run_model.py 运行，完成后严格按三行格式汇报。
@@ -29,6 +33,8 @@
 | 场景 | 命令 |
 |---|---|
 | 环境、目录白名单与模型登记自检 | `python scripts/doctor.py --json` |
+| 协议状态与候选报告 | `python scripts/evaluation.py status` |
+| 同轮模块增减对照和下一步建议 | `python scripts/query_experiments.py --graph exp_001 --json` |
 | 查看已登记模型与虚拟环境映射 | `python scripts/run_model.py --list --json` |
 | 查找各组最优 | `python scripts/query_experiments.py --best --json` |
 | 回顾最近 10 次实验 | `python scripts/query_experiments.py --recent 10 --json` |

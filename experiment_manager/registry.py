@@ -6,9 +6,12 @@ import copy
 import json
 import math
 import statistics
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from .module_graph import module_fields
+from .evaluation_protocol import Protocol, check_run, context, digest, require, required
 from .utils import (
     append_jsonl,
     atomic_write_json,
@@ -27,7 +30,9 @@ from .utils import (
 
 VALID_STATUSES = frozenset({"running", "completed", "failed", "interrupted", "invalid"})
 VALID_VERDICTS = frozenset({"baseline", "keep", "discard"})
-IMMUTABLE_AMENDMENT_KEYS = frozenset({"exp_id", "run_uid", "timestamp", "project_id"})
+IMMUTABLE_AMENDMENT_KEYS = frozenset({"exp_id", "run_uid", "timestamp", "project_id",
+                                      "modules", "parameter_count", "parameter_range", "protocol_digest",
+                                      "verified_baseline", "trial_digest", "resources", "evaluation_context"})
 
 
 def build_comparability_profile(
@@ -91,6 +96,12 @@ def build_comparability_profile(
     }
     if custom_group:
         profile["custom_group"] = custom_group
+    if record_like.get("protocol_digest"):
+        profile["protocol_digest"] = record_like["protocol_digest"]
+    if record_like.get("modules") is not None:
+        # The enabled set varies within a graph. Backbone and budget must stay fixed.
+        profile["graph_model"] = str(record_like.get("model") or record_like.get("model_name") or "unspecified")
+        profile["parameter_range"] = record_like.get("parameter_range")
 
     group_key = json.dumps(profile, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
@@ -107,30 +118,31 @@ def build_comparability_profile(
     ]
     if custom_group:
         label_parts.append(custom_group)
+    if "protocol_digest" in profile:
+        label_parts.append(f"frozen={profile['protocol_digest'][:10]}")
+    if "graph_model" in profile:
+        label_parts.append(f"graph={profile['graph_model']}")
+        if profile["parameter_range"]:
+            low, high = profile["parameter_range"]
+            label_parts.append(f"params={low}..{high}")
     group_label = f"{' / '.join(label_parts)} · {primary_metric} {arrow}"
     return profile, group_key, group_label
 
 
-def _default_round_records(
-    records: Sequence[Mapping[str, Any]],
-    group_key: str,
-) -> list[Mapping[str, Any]]:
-    """Return valid completed records in the current baseline round for `group_key`."""
-    collected: list[Mapping[str, Any]] = []
-    for old in reversed(records):
-        if old.get("group_key") != group_key:
+def active_rounds(records: Sequence[Mapping[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
+    """Latest valid rounds for verdicts, ranking and queries. A revoked baseline closes its round."""
+    groups: dict[str, list[Mapping[str, Any]]] = {}
+    for row in records:
+        key = str(row.get("group_key") or row.get("group_label") or "default")
+        if row.get("verdict") == "baseline":
+            groups[key] = []
+        pm = row.get("primary_metric")
+        if row.get("status") != "completed" or not pm or not is_finite_number((row.get("metrics") or {}).get(pm)):
             continue
-        if old.get("status") != "completed":
+        if row.get("verdict") != "baseline" and key in groups and not groups[key]:
             continue
-        pm = old.get("primary_metric")
-        metrics = old.get("metrics") or {}
-        if not pm or not is_finite_number(metrics.get(pm)):
-            continue
-        collected.append(old)
-        if old.get("verdict") == "baseline":
-            break
-    collected.reverse()
-    return collected
+        groups.setdefault(key, []).append(row)
+    return {key: rows for key, rows in groups.items() if rows}
 
 
 class ExperimentRegistry:
@@ -232,6 +244,16 @@ class ExperimentRegistry:
                     }
                 )
 
+        if any(r.get("protocol_digest") for r in records):
+            versions = Protocol(self.workspace_root).state["versions"]
+            for r in records:
+                version = versions.get(r.get("protocol_id"))
+                if version and version.get("digest") == r.get("protocol_digest") and r.get("protocol_digest"):
+                    r["protocol_status"] = version["status"]
+                    if version["status"] == "invalidated" and r["status"] == "completed":
+                        r.update(status="invalid", error_type="ProtocolInvalidated",
+                                 error_message=version["reason"], verdict=None)
+
         if merge_sync_state:
             sync_state = self.load_sync_state()
             for r in records:
@@ -272,6 +294,7 @@ class ExperimentRegistry:
         *,
         is_baseline: bool = False,
         validate_parent: bool = True,
+        _evaluation: Protocol | None = None,
     ) -> tuple[dict[str, Any], bool]:
         """Atomically assign exp_id, judge verdict within comparability group, and append.
 
@@ -287,7 +310,30 @@ class ExperimentRegistry:
 
             for existing in records:
                 if existing.get("run_uid") == run_uid:
+                    require(existing.get("protocol_digest") == payload.get("protocol_digest"), "Run UID collision")
                     return existing, False
+
+            managed = required(self.workspace_root) or _evaluation is not None
+            verified = False
+            if managed:
+                live = Protocol(self.workspace_root).admit(False)
+                require(payload.get("protocol_digest") == live.fingerprint, "Unverified protocol or changed during training")
+                if payload.get("is_multiseed_summary"):
+                    require(_evaluation is not None and not is_baseline, "Use the multi-seed aggregator")
+                    members = [r for r in records if r["exp_id"] in payload["member_exp_ids"]]
+                    verified = all(r.get("verified_baseline") for r in members)
+                elif is_baseline:
+                    evidence = live.entry["candidates"].get(str(payload.get("seed")), {})
+                    require(digest(payload) == evidence.get("hash"), "Baseline must match approved candidate")
+                    verified = True
+                else:
+                    require(_evaluation is not None, "Use ExperimentTracker.log_predictions")
+                    trial = check_run(live, records, payload["model"], payload["params"], payload["seed"],
+                                      payload.get("modules"), payload["resources"], False)
+                    require(trial == payload["trial_digest"] and context(payload) == payload["evaluation_context"],
+                            "Run controls changed during training")
+            else:
+                require(not payload.get("protocol_digest"), "Missing protocol state")
 
             parent_id = payload.get("parent_id") or None
             parent_record: dict[str, Any] | None = None
@@ -325,6 +371,9 @@ class ExperimentRegistry:
                     )
                     error_stage = error_stage or "validation"
 
+            graph_fields = module_fields(payload.get("modules"), payload.get("split_digest"),
+                                         payload.get("parameter_count"), payload.get("parameter_range"),
+                                         require_split=not managed)
             comparability, group_key, group_label = build_comparability_profile(
                 {
                     **dict(payload),
@@ -345,7 +394,11 @@ class ExperimentRegistry:
 
             if status == "completed":
                 score = valid_metrics[primary_metric]
-                round_records = _default_round_records(records, group_key)
+                round_records = active_rounds(records).get(group_key, [])
+                if managed:
+                    require(verified or (round_records and round_records[0].get("verified_baseline")),
+                            "Register the corresponding verified baseline before comparing results")
+                    require(not (is_baseline and round_records), "This protocol already has a baseline")
                 if is_baseline or not round_records:
                     verdict = "baseline"
                     baseline_id = exp_id
@@ -357,13 +410,15 @@ class ExperimentRegistry:
                     base_score = float(base_rec["metrics"][primary_metric])
                     prev_scores = [float(r["metrics"][primary_metric]) for r in round_records]
                     best_prev = max(prev_scores) if higher_is_better else min(prev_scores)
-                    gain = (score - best_prev) if higher_is_better else (best_prev - score)
-                    # Strictly greater than min_delta; exact ties are discard.
-                    improved = gain > min_delta
+                    # Compare decimal scores without binary subtraction noise at the threshold.
+                    delta = Decimal(str(score)) - Decimal(str(best_prev))
+                    improved = (delta if higher_is_better else -delta) > Decimal(str(min_delta))
                     verdict = "keep" if improved else "discard"
                     delta_baseline = round(score - base_score, 10)
 
-                if parent_record is not None:
+                if (parent_record is not None and parent_record.get("status") == "completed"
+                        and parent_record.get("group_key") == group_key
+                        and parent_record.get("baseline_id") == baseline_id):
                     p_metrics = parent_record.get("metrics") or {}
                     if (
                         parent_record.get("primary_metric") == primary_metric
@@ -392,6 +447,7 @@ class ExperimentRegistry:
 
             project = str(payload.get("project") or comparability["project_id"])
             record: dict[str, Any] = {
+                **graph_fields,
                 "exp_id": exp_id,
                 "run_uid": run_uid,
                 "project_id": comparability["project_id"],
@@ -455,7 +511,8 @@ class ExperimentRegistry:
                 "is_ablation": is_ablation,
                 "is_formal_paper": is_formal_paper,
                 "depends_on_checkpoints": list(payload.get("depends_on_checkpoints") or []),
-                "result_path": str(payload.get("result_path") or ""),
+                "result_path": (f"{payload['run_dir']}/result.json" if managed and is_baseline
+                                else str(payload.get("result_path") or "")),
                 "run_dir": str(payload.get("run_dir") or ""),
                 "mlflow_run_id": mlflow_run_id,
                 "mlflow_experiment_id": mlflow_experiment_id,
@@ -465,6 +522,10 @@ class ExperimentRegistry:
                 "source_ref": str(payload.get("source_ref") or ""),
             }
 
+            if managed:
+                record.update(verified_baseline=verified, protocol_digest=live.fingerprint,
+                              trial_digest=payload.get("trial_digest"), resources=payload.get("resources", {}),
+                              evaluation_context=payload.get("evaluation_context"))
             append_jsonl(self.ledger_file, record)
 
             # Mirror initial sync state cleanly without blocking ledger append.
@@ -500,8 +561,14 @@ class ExperimentRegistry:
 
         with workspace_lock(self.workspace_root):
             records = self.load_raw_records()
-            if not any(r.get("exp_id") == target_exp_id for r in records):
+            target = next((r for r in records if r.get("exp_id") == target_exp_id), None)
+            if target is None:
                 raise ValueError(f"Experiment not found for amendment: {target_exp_id}")
+            if target.get("protocol_digest"):
+                require(set(filtered) <= {"notes", "analysis", "next_step", "status", "retain_checkpoint",
+                                          "protected", "retention_reason"}, "Cannot amend frozen evaluation facts")
+                require("status" not in filtered or filtered["status"] == "invalid",
+                        "A frozen result can only be marked invalid")
 
             amendment = {
                 "amendment_id": f"amend_{generate_run_uid()}",
@@ -545,6 +612,15 @@ class ExperimentRegistry:
             members.append(rec)
 
         ref = members[0]
+        live = None
+        if required(self.workspace_root) or ref.get("protocol_digest"):
+            live = Protocol(self.workspace_root).admit(False)
+            require(all(m.get("protocol_digest") == live.fingerprint and m["model"] == ref["model"]
+                        and m.get("trial_digest") == ref.get("trial_digest") and not m["is_multiseed_summary"]
+                        and m.get("evaluation_context") == ref["evaluation_context"] for m in members),
+                    "Summary requires matching protocol, model and training configuration")
+            require(len({m["seed"] for m in members}) == len(members) >= live.spec["statistics"]["min_runs"],
+                    "Insufficient distinct seeds")
         check_fields = (
             "project_id",
             "dataset",
@@ -560,6 +636,11 @@ class ExperimentRegistry:
         )
         for m in members[1:]:
             diffs = [f for f in check_fields if m.get(f) != ref.get(f)]
+            if ref.get("modules") is not None or m.get("modules") is not None:
+                diffs.extend(k for k in ("model", "modules", "parameter_count", "parameter_range")
+                             if m.get(k) != ref.get(k))
+                if m["comparability"].get("custom_group") != ref["comparability"].get("custom_group"):
+                    diffs.append("custom_group")
             if diffs:
                 raise ValueError(
                     f"Incompatible experiments for multi-seed summary ({m['exp_id']} vs {ref['exp_id']}): {diffs}"
@@ -592,6 +673,8 @@ class ExperimentRegistry:
         seeds = [m.get("seed") if m.get("seed") is not None else m["exp_id"] for m in members]
         seed_label = "multi:" + ",".join(str(s) for s in sorted(seeds, key=lambda x: str(x)))
         summary_payload = {
+            **{k: ref[k] for k in ("modules", "parameter_count", "parameter_range") if k in ref},
+            "custom_group": (ref.get("comparability") or {}).get("custom_group", ""),
             "run_uid": run_uid or f"multiseed_{generate_run_uid()}",
             "project_id": ref["project_id"],
             "project": ref["project"],
@@ -625,4 +708,7 @@ class ExperimentRegistry:
             "code_digest": ref.get("code_digest", ""),
             "sync_status": "pending_sync",
         }
-        return self.commit_record(summary_payload, is_baseline=is_baseline)
+        if live:
+            summary_payload.update(protocol_digest=live.fingerprint, min_delta=ref["min_delta"],
+                                   evaluation_context=ref["evaluation_context"], trial_digest=ref["trial_digest"])
+        return self.commit_record(summary_payload, is_baseline=is_baseline, _evaluation=live)

@@ -86,11 +86,17 @@ class TestRegistryAndVerdict(unittest.TestCase):
         )
         self.assertEqual(r4["verdict"], "discard")
 
-        # Larger than min_delta -> keep
+        # 0.835 - 0.825 equals min_delta, even though binary subtraction rounds up.
         r5, _ = self.reg.commit_record(
             self._base_payload("u5", parent_id="exp_002", metrics={"val_f1": 0.835}, min_delta=0.01)
         )
-        self.assertEqual(r5["verdict"], "keep")
+        self.assertEqual(r5["verdict"], "discard")
+
+        # A genuine 0.011 gain over the best observation clears the threshold.
+        r6, _ = self.reg.commit_record(
+            self._base_payload("u6", parent_id="exp_002", metrics={"val_f1": 0.846}, min_delta=0.01)
+        )
+        self.assertEqual(r6["verdict"], "keep")
 
     def test_lower_is_better_and_explicit_new_baseline(self) -> None:
         r1, _ = self.reg.commit_record(

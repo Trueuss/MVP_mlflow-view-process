@@ -1,3 +1,5 @@
+evaluation_required: true
+
 project:
   name: "MyResearch"
   experiment: "Default"

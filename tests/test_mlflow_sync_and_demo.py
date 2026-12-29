@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -62,7 +63,11 @@ class TestArtifactSafety(unittest.TestCase):
 class TestMLflowLiveIntegration(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls._srv_tmp = tempfile.TemporaryDirectory()
+        if os.name == "nt":
+            import psutil  # Verify the cleanup dependency before starting any processes.
+            cls._psutil = psutil
+        cls._srv_tmp = tempfile.TemporaryDirectory(prefix="mvp-mlflow-test-")
+        cls.addClassCleanup(cls._cleanup_storage)
         storage = Path(cls._srv_tmp.name)
         artifacts = storage / "artifacts"
         artifacts.mkdir(parents=True, exist_ok=True)
@@ -89,15 +94,18 @@ class TestMLflowLiveIntegration(unittest.TestCase):
             "1",
         ]
         cls._log_fh = cls._log_path.open("w+", encoding="utf-8", errors="replace")
+        cls.addClassCleanup(cls._log_fh.close)
         cls._proc = subprocess.Popen(
             args,
+            cwd=storage,
+            start_new_session=os.name != "nt",
             env=env,
             stdout=cls._log_fh,
             stderr=subprocess.STDOUT,
             text=True,
         )
+        cls.addClassCleanup(cls._stop_server)
         if not _wait_health(cls.uri, timeout=30.0):
-            cls._stop_server()
             log_text = ""
             try:
                 log_text = cls._log_path.read_text(encoding="utf-8", errors="replace")
@@ -107,27 +115,53 @@ class TestMLflowLiveIntegration(unittest.TestCase):
 
     @classmethod
     def _stop_server(cls) -> None:
-        proc = getattr(cls, "_proc", None)
-        if proc is not None and proc.poll() is None:
-            proc.terminate()
+        # The CLI starts a worker which also holds SQLite and log handles.
+        proc = cls._proc
+        if os.name == "nt":
+            if proc.poll() is None:
+                psutil = cls._psutil
+                children = psutil.Process(proc.pid).children(recursive=True)
+                proc.terminate()
+                for child in reversed(children):
+                    try:
+                        child.terminate()
+                    except psutil.NoSuchProcess:
+                        continue
+                _, alive = psutil.wait_procs(children, timeout=10)
+                if alive:
+                    raise RuntimeError(f"MLflow workers still running: {alive}")
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
-        fh = getattr(cls, "_log_fh", None)
-        if fh is not None and not fh.closed:
-            fh.close()
+                os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=10)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with socket.socket() as sock:
+                sock.settimeout(0.2)
+                if sock.connect_ex(("127.0.0.1", cls.port)) != 0:
+                    return
+            time.sleep(0.1)
+        raise RuntimeError(f"MLflow test worker still listening on {cls.port}")
 
     @classmethod
-    def tearDownClass(cls) -> None:
-        cls._stop_server()
-        tmp = getattr(cls, "_srv_tmp", None)
-        if tmp is not None:
+    def _cleanup_storage(cls) -> None:
+        tmp = cls._srv_tmp
+        for attempt in range(10):
             try:
                 tmp.cleanup()
+                if not Path(tmp.name).exists():
+                    return
             except OSError:
-                pass
+                if attempt == 9:
+                    raise
+            time.sleep(0.2)
+        raise RuntimeError(f"MLflow test directory still exists: {tmp.name}")
 
     def test_online_rest_and_batch_offline_backfill_idempotency(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -143,6 +177,7 @@ class TestMLflowLiveIntegration(unittest.TestCase):
                 model_name="RestModel",
                 dataset="DS",
                 change="online rest baseline",
+                modules=[], split_digest="online-split",
                 primary_metric="val_f1",
                 config={"lr": 1e-3, "epochs": 3, "token": "SECRET_TOK"},
                 run_uid="live_rest_001",
@@ -159,6 +194,7 @@ class TestMLflowLiveIntegration(unittest.TestCase):
 
             self.assertEqual(r1["sync_status"], "synced")
             self.assertTrue(r1["mlflow_run_id"])
+            self.assertEqual(backend.get_run(r1["mlflow_run_id"])["tags"]["modules"], "[]")
             self.assertEqual(backend.get_logged_metric_steps(r1["mlflow_run_id"], "val_f1"), {0, 1, 2})
             art_names = backend.list_artifact_names(r1["mlflow_run_id"])
             self.assertIn("result.json", art_names)
@@ -172,6 +208,7 @@ class TestMLflowLiveIntegration(unittest.TestCase):
                     model_name="OffModel",
                     dataset="DS",
                     change=f"offline run {idx}",
+                    modules=["A"], split_digest="offline-split",
                     primary_metric="val_f1",
                     config={"lr": 5e-4, "epochs": 4},
                     run_uid=f"live_offline_00{idx}",
@@ -192,6 +229,7 @@ class TestMLflowLiveIntegration(unittest.TestCase):
             self.assertIsNotNone(r2_after)
             self.assertEqual(r2_after["sync_status"], "synced")
             mid = r2_after["mlflow_run_id"]
+            self.assertEqual(backend.get_run(mid)["tags"]["modules"], '["A"]')
             self.assertEqual(backend.get_logged_metric_steps(mid, "val_f1"), {0, 1, 2, 3})
 
             # Sync state MUST NOT pollute experiments_amendments.jsonl!

@@ -423,6 +423,12 @@ class MLflowBackend:
             "retain_checkpoint": str(record.get("retain_checkpoint", False)),
             "retention_reason": str(record.get("retention_reason") or ""),
         }
+        if record.get("protocol_digest"):
+            tags["protocol_digest"] = record["protocol_digest"]
+            tags["verified_baseline"] = str(record["verified_baseline"])
+        for key in ("modules", "parameter_range", "parameter_count"):
+            if key in record:
+                tags[key] = json.dumps(record[key], ensure_ascii=False)
         for key in ("delta_baseline", "delta_parent", "best_epoch"):
             if record.get(key) is not None:
                 tags[key] = str(record[key])

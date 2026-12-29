@@ -42,9 +42,13 @@ def copy_template(dest: Path) -> None:
          ".github/workflows/ci.yml"], cwd=ROOT
     ).decode("utf-8").split("\0")
     files = set(filter(None, paths)) | {
-        ".gitignore", "AGENTS.md", "CLAUDE.md", "LICENSE", "README.md",
+        ".gitignore", "AGENTS.md", "CLAUDE.md", "LICENSE", "README.md", "CHANGELOG.md",
         "README.en.md", "requirements.txt", "pyproject.toml", "exp_logger.py",
         "scripts/init_project.py", "scripts/check_clean.py",
+        "experiment_manager/module_graph.py", "examples/demo_module_graph.py",
+        "experiment_manager/evaluation_protocol.py", "experiment_manager/evaluator.py",
+        "scripts/evaluation.py", "configs/evaluation.example.yaml",
+        "examples/demo_evaluation.py", "docs/evaluation.md",
         "configs/env.local.yaml.example", "configs/experiments/example_experiment.yaml",
         "models/README.md", "data/README.md", "data/splits/.gitkeep",
         "runs/.gitkeep", "mlflow_storage/.gitkeep",

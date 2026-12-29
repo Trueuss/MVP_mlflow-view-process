@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from experiment_manager.mlflow_backend import MLflowBackend
+from experiment_manager.evaluation_protocol import Protocol, required
 from experiment_manager.registry import ExperimentRegistry
 from experiment_manager.utils import (
     configure_utf8_console,
@@ -61,7 +62,12 @@ def run_doctor(workspace_root: str | Path | None = None) -> dict[str, Any]:
     records_count = len(reg.load_raw_records()) if reg.ledger_file.is_file() else 0
     git_info = get_git_info(ws)
 
+    try:
+        status = Protocol(ws).report()["status"] if required(ws) else "legacy"
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        status = f"blocked: {exc}"
     report = {
+        "evaluation": {"status": status, "frozen": status == "frozen"},
         "ok": structure["ok"] and _check_writable(ws),
         "workspace_root": str(ws),
         "python": {
@@ -104,6 +110,7 @@ def main() -> int:
         ml = report["mlflow"]
         print(f"=== Workspace Doctor ({'OK' if report['ok'] else 'ISSUES FOUND'}) ===")
         print(f"Workspace     : {report['workspace_root']}")
+        print(f"Evaluation    : {report['evaluation']['status']}")
         print(
             f"Python        : {report['python']['version']} ({report['python']['executable']}) "
             f"[yaml={report['python']['has_pyyaml']}, psutil={report['python']['has_psutil']}]"

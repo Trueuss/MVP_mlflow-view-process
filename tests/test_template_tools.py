@@ -51,11 +51,17 @@ class TemplateToolsTests(unittest.TestCase):
         self.assertEqual(self.git("symbolic-ref", "--short", "HEAD"), b"main")
         self.git("check-ignore", "configs/env.local.yaml")
         self.assertTrue((ws / "configs/env.local.yaml").is_file())
+        for rel in ("CHANGELOG.md", "docs/evaluation.md", "configs/evaluation.example.yaml",
+                    "examples/demo_evaluation.py", "scripts/evaluation.py"):
+            self.assertTrue((ws / rel).is_file(), rel)
+        self.assertFalse((ws / "configs/protocols").exists())
+        self.assertIn("scripts/evaluation.py status", (ws / "LEADERBOARD.md").read_text(encoding="utf-8"))
         self.assertEqual((ws / "experiments.jsonl").read_bytes(), b"")
         for board in ("LEADERBOARD.md", "EXPERIMENT_TREE.md"):
             self.assertIn("`0`", (ws / board).read_text(encoding="utf-8"))
         cfg = yaml.safe_load((ws / "configs/tracking.yaml").read_text(encoding="utf-8"))
         self.assertEqual(cfg["project"]["name"], ws.name)
+        self.assertTrue(cfg["evaluation_required"])
         port = cfg["mlflow"]["port"]
         self.assertTrue(5001 <= port <= 5100)
         report = json.loads(self.cli("doctor.py", "--json", "--workspace", ws, root=ws))
@@ -63,6 +69,10 @@ class TemplateToolsTests(unittest.TestCase):
         self.assertEqual(report["mlflow"]["tracking_uri"], f"http://127.0.0.1:{port}")
         self.assertEqual(report["structure"]["registered_models"], [])
         self.assertEqual(report["ledger"]["raw_records"], 0)
+        stages = json.loads(subprocess.check_output(
+            [sys.executable, "-B", ws / "examples/demo_module_graph.py", "--json"], cwd=ws))
+        self.assertEqual(stages[-1]["best_id"], "exp_005")
+        self.assertEqual((ws / "experiments.jsonl").read_bytes(), b"")
 
     def test_reject_overwrite_and_escape(self):
         self.project.mkdir()

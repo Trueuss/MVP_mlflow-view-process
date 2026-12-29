@@ -13,8 +13,10 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .leaderboard import write_leaderboard
+from .evaluation_protocol import Protocol, check_run, context, digest, require, required
 from .lineage import write_experiment_tree
 from .mlflow_backend import MLflowBackend
+from .module_graph import module_fields
 from .registry import ExperimentRegistry
 from .workspace import validate_model_registration
 from .utils import (
@@ -36,6 +38,7 @@ from .utils import (
     sanitize_dict,
     sanitize_metrics,
     to_workspace_relative_path,
+    workspace_lock,
 )
 
 
@@ -76,6 +79,11 @@ class ExperimentTracker:
         hypothesis: str = "",
         change: str = "",
         parent_id: str | None = None,
+        modules: Sequence[str] | None = None,
+        parameter_count: int | None = None,
+        parameter_range: Sequence[int] | None = None,
+        resources: Mapping[str, float] | None = None,
+        candidate: bool = False,
         primary_metric: str = "val_metric",
         higher_is_better: bool = True,
         config: Mapping[str, Any] | None = None,
@@ -140,6 +148,31 @@ class ExperimentTracker:
         self.hypothesis = str(hypothesis)
         self.change = str(change)
         self.parent_id = parent_id or None
+        self.candidate = candidate or os.environ.get("EXP_CANDIDATE") == "1"
+        self.evaluation = None
+        self.eval_fields = {}
+        managed = required(self.workspace_root)
+        if managed or self.candidate:
+            self.evaluation = Protocol(self.workspace_root).admit(self.candidate)
+            p = self.evaluation.spec
+            declared = proto.get("protocol_id") or protocol_id
+            require(not declared or declared == p["protocol_id"], "Protocol ID mismatch")
+            self.protocol_id = p["protocol_id"]
+            require(not is_baseline, "Use candidate validation and freeze to establish a baseline")
+            require(not self.candidate or not self.parent_id, "Candidates cannot have a parent")
+            if os.environ.get("EXP_PROTOCOL_DIGEST"):
+                require(os.environ["EXP_PROTOCOL_DIGEST"] == self.evaluation.fingerprint
+                        and env_model_id == self.model_name, "Launcher protocol/model mismatch")
+            self.resources = dict(resources or {})
+            if parameter_count is not None:
+                require(self.resources.setdefault("parameter_count", parameter_count) == parameter_count,
+                        "Conflicting parameter counts")
+            expected_range = p["resources"]["parameter_count"]
+            require(parameter_range is None or list(parameter_range) == expected_range, "Parameter budget changed")
+            parameter_count = self.resources.get("parameter_count") if modules is not None else None
+            parameter_range = expected_range if modules is not None else None
+        self.graph_fields = module_fields(modules, self.split_digest, parameter_count, parameter_range,
+                                          require_split=not managed)
         self.primary_metric = str(proto.get("primary_metric", primary_metric))
         self.higher_is_better = bool(proto.get("higher_is_better", higher_is_better))
         self.batch_id = str(batch_id)
@@ -197,6 +230,7 @@ class ExperimentTracker:
         self._code_digest = ""
         self._env_info: dict[str, Any] = {}
         self._step_history: list[dict[str, Any]] = []
+        self._last_validation_step = -1
         self._best_epoch: int | None = None
         self._best_metric_val: float | None = None
         self._best_step_metrics: dict[str, float] = {}
@@ -207,6 +241,21 @@ class ExperimentTracker:
         self._mlflow_run_id = ""
         self._mlflow_run_url = ""
         self._committed_record: dict[str, Any] | None = None
+
+        if self.evaluation:
+            p = self.evaluation.spec
+            e = p["evaluation"]
+            if os.environ.get("EXP_PLAN_DIGEST"):
+                plan = [{**self.user_config, "seed": self.seed}, modules, self.resources]
+                require(digest(plan) == os.environ["EXP_PLAN_DIGEST"], "Launcher and tracker plans differ")
+            require(self.primary_metric == e["primary_metric"] and self.higher_is_better == e["higher_is_better"],
+                    "Metric or selection direction mismatch")
+            require(self.min_delta in (None, p["statistics"]["min_delta"]), "min_delta mismatch")
+            self.min_delta = p["statistics"]["min_delta"]
+            require(self.training_budget == f"epochs={p['training']['fixed']['epochs']}", "Budget mismatch")
+            require(not self.seed_strategy or self.seed_strategy == f"single:{self.seed}", "Seed strategy mismatch")
+            if self.candidate:
+                self.enable_mlflow = False
 
         _check_test_metric_warning(self.primary_metric, self.tracking_config)
 
@@ -221,6 +270,16 @@ class ExperimentTracker:
     def start(self) -> "ExperimentTracker":
         if self._started:
             return self
+        if self.evaluation:
+            live = Protocol(self.workspace_root).admit(self.candidate)
+            require(live.fingerprint == self.evaluation.fingerprint, "Protocol changed before start")
+            trial = check_run(live, self.registry.load_records(), self.model_name, self.user_config,
+                              self.seed, self.graph_fields.get("modules"), self.resources, self.candidate)
+            self.eval_fields = {"protocol_digest": live.fingerprint, "trial_digest": trial,
+                                "resources": self.resources, "evaluation_context": context(vars(self))}
+            if not self.candidate:
+                require(live.entry["candidates"][str(self.seed)]["group"] == self.eval_fields["evaluation_context"],
+                        "Run differs from verified baseline context")
         self._started = True
         self._start_iso = now_iso()
         self._start_ms = now_ms()
@@ -252,6 +311,8 @@ class ExperimentTracker:
                 "sampling_strategy": self.sampling_strategy,
                 "seed": self.seed,
                 "parent_id": self.parent_id,
+                **self.eval_fields,
+                **self.graph_fields,
                 "hypothesis": self.hypothesis,
                 "change": self.change,
                 "primary_metric": self.primary_metric,
@@ -327,7 +388,25 @@ class ExperimentTracker:
     def __enter__(self) -> "ExperimentTracker":
         return self.start()
 
-    def log_metrics(
+    def log_predictions(self, truth, predictions, *, step: int) -> float:
+        """Score one validation step without saving predictions or labels."""
+        require(self.evaluation is not None, "Initialize and validate an evaluation protocol first")
+        self.start()
+        require(type(step) is int and self._last_validation_step < step < self.user_config["epochs"],
+                "Validation epochs must be increasing, zero-based and within the approved budget")
+        require(truth is not None, "Missing validation targets")
+        score = self.evaluation.score(truth, predictions)
+        self._record_step({self.primary_metric: score}, step=step)
+        self._last_validation_step = step
+        return score
+
+    def log_metrics(self, metrics: Mapping[str, Any], *, step: int | None = None,
+                    timestamp_ms: int | None = None) -> None:
+        require(not self.evaluation or self.primary_metric not in metrics,
+                "Use log_predictions for the validation metric")
+        self._record_step(metrics, step=step, timestamp_ms=timestamp_ms)
+
+    def _record_step(
         self,
         metrics: Mapping[str, Any],
         *,
@@ -364,7 +443,7 @@ class ExperimentTracker:
                 self._best_metric_val is None
                 or (val > self._best_metric_val if self.higher_is_better else val < self._best_metric_val)
             )
-            if is_better:
+            if is_better or (self.evaluation and self.evaluation.spec["evaluation"]["selection"] == "last"):
                 self._best_metric_val = val
                 self._best_epoch = effective_step
                 self._best_step_metrics = dict(valid)
@@ -408,6 +487,10 @@ class ExperimentTracker:
             self.start()
         if self._finished and self._committed_record is not None:
             return self._committed_record
+        if self.evaluation:
+            require(best_epoch is None and self.primary_metric not in (metrics or {}),
+                    "The evaluator controls the primary metric and selected step")
+            metrics = {**(metrics or {}), **self._best_step_metrics}
         self._finished = True
 
         end_iso = now_iso()
@@ -441,6 +524,8 @@ class ExperimentTracker:
             "experiment": self.experiment,
             "batch_id": self.batch_id,
             "parent_id": self.parent_id,
+            **self.eval_fields,
+            **self.graph_fields,
             "model": self.model_name,
             "dataset": self.dataset,
             "dataset_version": self.dataset_version,
@@ -492,7 +577,17 @@ class ExperimentTracker:
             payload["min_delta"] = self.min_delta
 
         # Commit locally FIRST so research facts are never lost if MLflow fails.
-        record, _created = self.registry.commit_record(payload, is_baseline=self.is_baseline)
+        if self.candidate:
+            if status == "completed" and self.primary_metric not in final_raw:
+                payload.update(status="invalid", error_message="Missing validation predictions")
+            payload["result_path"] = f"{self.run_dir_rel}/candidate.json"
+            atomic_write_json(self.run_dir / "candidate.json", payload)
+            with workspace_lock(self.workspace_root):
+                Protocol(self.workspace_root).admit(True).candidate(payload)
+            self._committed_record = payload
+            return payload
+        record, _created = self.registry.commit_record(payload, is_baseline=self.is_baseline,
+                                                       _evaluation=self.evaluation)
 
         # Save result.json and train_log.md inside the run directory.
         atomic_write_json(result_path, record)
@@ -653,6 +748,12 @@ def log_experiment(
     batch_id: str = "",
     hypothesis: str = "",
     parent_id: str | None = None,
+    modules: Sequence[str] | None = None,
+    parameter_count: int | None = None,
+    parameter_range: Sequence[int] | None = None,
+    resources: Mapping[str, float] | None = None,
+    candidate: bool = False,
+    validation_predictions: Sequence[tuple[int, Sequence[Any], Sequence[Any]]] | None = None,
     is_baseline: bool = False,
     min_delta: float | None = None,
     config: Mapping[str, Any] | None = None,
@@ -707,6 +808,11 @@ def log_experiment(
         hypothesis=hypothesis,
         change=change,
         parent_id=parent_id,
+        modules=modules,
+        parameter_count=parameter_count,
+        parameter_range=parameter_range,
+        resources=resources,
+        candidate=candidate,
         primary_metric=primary_metric,
         higher_is_better=higher_is_better,
         config=config,
@@ -729,7 +835,11 @@ def log_experiment(
         auto_rebuild_dashboards=auto_rebuild_dashboards,
         quiet=quiet,
     )
+    if tracker.evaluation:
+        require(primary_metric not in metrics and best_epoch is None, "Supply validation_predictions instead of scores")
     tracker.start()
+    for step, truth, preds in validation_predictions or ():
+        tracker.log_predictions(truth, preds, step=step)
     if step_metrics:
         for step, m in step_metrics:
             tracker.log_metrics(m, step=step)

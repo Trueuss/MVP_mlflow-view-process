@@ -1,0 +1,31 @@
+# Copied to configs/protocols/<id>.yaml by scripts/evaluation.py init.
+protocol_id: protocol_v1
+mode: ablation  # ablation | comparison
+training:
+  fixed: {epochs: 2, batch_size: 32, optimizer: AdamW, lr: 0.001}
+  tunable: {}   # comparison only, e.g. {lr: [0.001, 0.0005]} after removing lr from fixed
+  max_trials: 1 # distinct configurations per model and seed
+evaluation:
+  metric: accuracy  # accuracy | macro_f1 | mae | mse | custom
+  primary_metric: val_accuracy
+  higher_is_better: true
+  selection: best  # best | last, validation only
+  check:
+    truth: [0, 1, 1, 0]
+    predictions: [0, 1, 0, 0]
+    expected: 0.75
+resources:
+  parameter_count: [9000, 11000]
+  # flops: [0, 2000000]
+  # peak_memory_mb: [0, 4096]
+statistics:
+  seeds: [42]
+  min_runs: 1
+  min_delta: 0.0
+baseline:
+  model: my_model
+  modules: []
+  reference: 0.75
+  tolerance: 0.01
+# Optional relative paths for shared training code. Do not pin mutable model variants.
+locked_files: []

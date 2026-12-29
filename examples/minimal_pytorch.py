@@ -1,67 +1,34 @@
-"""Minimal copy-pasteable PyTorch training integration example.
+"""Registered training entrypoint example. Synthetic predictions only, no GPU required.
 
-Adapt this file inside `models/<your_model_id>/train.py`, register it in
-`configs/models.yaml`, and launch via:
-    python scripts/run_model.py --model <your_model_id> --config configs/experiments/<cfg>.yaml
+Copy this file into a disposable project's models/my_model/train.py.
+Replace the synthetic loop with your own model before real research.
 """
-
 from __future__ import annotations
 
-import math
-from exp_logger import ExperimentTracker, compute_split_digest
+import os
+from pathlib import Path
+
+import yaml
+
+from exp_logger import ExperimentTracker
 
 
-def main() -> None:
-    # Replace with real dataset split IDs (full digest — never truncated).
-    train_ids = list(range(0, 80))
-    val_ids = list(range(80, 100))
-    test_ids = list(range(100, 120))
-    split_digest = compute_split_digest(train_ids, val_ids, test_ids)
-
-    config = {"lr": 1e-3, "batch_size": 32, "epochs": 5, "seed": 42}
-
+def main():
+    cfg = yaml.safe_load(Path(os.environ["EXP_CONFIG_PATH"]).read_text(encoding="utf-8"))
+    training = cfg["training"]
+    modules = cfg.get("modules")
     with ExperimentTracker(
-        project="MyResearch",
-        experiment="Baseline",
-        model_name="my_model",
-        hypothesis="Establish reproducible initial baseline on validation split.",
-        change="Initial baseline configuration",
-        parent_id=None,
-        is_baseline=True,
-        config=config,
-        protocol={
-            "dataset": "MyDataset",
-            "dataset_version": "v1.0",
-            "split_name": "default_split",
-            "split_digest": split_digest,
-            "task_type": "classification",
-            "protocol_id": "protocol_v1",
-            "training_budget": f"epochs={config['epochs']}",
-            "sampling_strategy": "standard",
-            "primary_metric": "val_f1",
-            "higher_is_better": True,
-        },
-        retention={
-            "is_ablation": False,
-            "is_formal_paper": False,
-            "retain_checkpoint": False,
-            "retention_reason": "",
-        },
+        project=cfg["project"], experiment=cfg["experiment"], protocol=cfg["protocol"],
+        config=training, resources=cfg["resources"], modules=modules,
+        hypothesis=cfg.get("hypothesis", "Synthetic integration check"),
+        change=cfg.get("change", "Synthetic validation only"), parent_id=cfg.get("parent_id"),
+        retention=cfg.get("retention"), enable_mlflow=False,
     ) as tracker:
-        for epoch in range(config["epochs"]):
-            # Insert your real PyTorch train/eval loop here.
-            train_loss = 1.0 * math.exp(-0.35 * epoch)
-            val_loss = train_loss + 0.08
-            val_f1 = min(0.95, 0.65 + 0.06 * epoch)
-            tracker.log_metrics(
-                {"train_loss": train_loss, "val_loss": val_loss, "val_f1": val_f1},
-                step=epoch,
-            )
-
-        tracker.finish(
-            metrics={"val_loss": val_loss, "val_f1": val_f1},
-            notes="Minimal integration template completed.",
-        )
+        for epoch in range(training["epochs"]):
+            # Train, then use model.eval() and collect validation labels and argmax class IDs.
+            truth = [0, 1, 1, 0]
+            predictions = [0, 0, 0, 0] if epoch == 0 else [0, 1, 1 if modules else 0, 0]
+            tracker.log_predictions(truth, predictions, step=epoch)
 
 
 if __name__ == "__main__":

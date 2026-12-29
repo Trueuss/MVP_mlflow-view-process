@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .registry import ExperimentRegistry
+from .module_graph import module_graphs, render_graph
 from .utils import atomic_write_text, is_finite_number, parse_exp_id, resolve_workspace_root
 
 
@@ -241,6 +242,11 @@ def render_experiment_tree(records: Sequence[Mapping[str, Any]]) -> str:
             lines.append(f"    {pid}{edge_note}{eid}")
 
     lines += ["```", ""]
+    graphs = module_graphs(records)
+    if graphs:
+        lines += ["## 3. 单模块对照图", ""]
+        for graph in graphs:
+            lines += [render_graph(graph), ""]
     return "\n".join(lines)
 
 

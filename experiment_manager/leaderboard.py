@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib.parse import quote
 
-from .registry import ExperimentRegistry
+from .registry import ExperimentRegistry, active_rounds
 from .utils import atomic_write_text, is_finite_number, resolve_workspace_root
 
 
@@ -63,24 +63,12 @@ def _build_rounds(
     records: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     """Group valid completed experiments by comparability group (latest baseline round)."""
-    grouped: dict[str, dict[str, Any]] = {}
-    for r in records:
-        if r.get("status") != "completed":
-            continue
-        pm = r.get("primary_metric")
-        if not pm or not is_finite_number((r.get("metrics") or {}).get(pm)):
-            continue
-        gkey = str(r.get("group_key") or r.get("group_label") or "default")
-        if r.get("verdict") == "baseline" or gkey not in grouped:
-            grouped[gkey] = {
-                "group_key": gkey,
-                "group_label": str(r.get("group_label") or gkey),
-                "primary_metric": pm,
-                "higher_is_better": bool(r.get("higher_is_better", True)),
-                "rows": [],
-            }
-        grouped[gkey]["rows"].append(r)
-    return list(grouped.values())
+    return [
+        {"group_key": key, "group_label": rows[0].get("group_label") or key,
+         "primary_metric": rows[0]["primary_metric"],
+         "higher_is_better": bool(rows[0].get("higher_is_better", True)), "rows": rows}
+        for key, rows in active_rounds(records).items()
+    ]
 
 
 def render_leaderboard(
@@ -139,10 +127,11 @@ def render_leaderboard(
         lines += [
             "## 2. 当前状态",
             "",
-            "当前正式实验账本为空（`0` 条记录），已准备好开始第一条 Baseline 实验。",
+            "当前正式实验账本为空（`0` 条记录）。新项目请先验收评测协议并冻结候选基线。",
             "",
             "- 查看快速上手：[docs/quickstart.md](docs/quickstart.md)",
-            "- 查看演示实验：运行 `python examples/demo_full.py`（默认在临时目录运行，不会污染正式账本）。",
+            "- 查看评测状态：运行 `python scripts/evaluation.py status`。",
+            "- 体验基线验收：运行 `python examples/demo_evaluation.py`（使用临时项目和合成预测）。",
             "",
         ]
         return "\n".join(lines)
@@ -206,6 +195,8 @@ def render_leaderboard(
             if idx > 5 and r is not base:
                 continue
             exp_cell = _link_file(r["exp_id"], r.get("result_path"))
+            if r.get("modules") is not None:
+                exp_cell += " · " + _cell("+".join(r["modules"]) or "∅")
             sec_cells = (
                 " | ".join(_fmt_metric_value(r, k) for k in secondary) + " | "
                 if secondary
@@ -217,6 +208,9 @@ def render_leaderboard(
                 f"{_fmt_delta(r.get('delta_parent'))} | {sec_cells}"
                 f"{_cell(r.get('change', ''))} | {_mlflow_link(r, tracking_uri)} |"
             )
+        if base.get("modules") is not None:
+            lines += ["", f"[单模块对照图与下一轮建议](EXPERIMENT_TREE.md) · "
+                      f"`python scripts/query_experiments.py --graph {base['exp_id']}`"]
         lines.append("")
 
     # Recent 10 experiments.

@@ -77,7 +77,7 @@ def audit(root: Path) -> dict:
                 flag(area, rel)
             elif folder and directory == root and name not in TOP:
                 flag("unexpected_directory", rel)
-            elif (rel in {"configs/env.local.yaml", "experiments_amendments.jsonl"}
+            elif (rel in {"configs/env.local.yaml", "configs/protocols", "experiments_amendments.jsonl"}
                   or name == ".env" or (name.startswith(".env.") and name != ".env.example")
                   or item.suffix.lower() in {".pem", ".key"}):
                 flag("local", rel)

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections import defaultdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .lineage import analyze_lineage
-from .registry import ExperimentRegistry
+from .module_graph import module_graphs, render_graph
+from .registry import ExperimentRegistry, active_rounds
 from .utils import configure_utf8_console, is_finite_number, parse_exp_id, resolve_workspace_root
 
 
@@ -30,28 +30,17 @@ class ExperimentQuery:
         model: str | None = None,
         dataset: str | None = None,
     ) -> list[dict[str, Any]]:
-        records = self._load()
-        grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for r in records:
-            if r.get("status") != "completed":
-                continue
-            pm = r.get("primary_metric")
-            if not pm or not is_finite_number((r.get("metrics") or {}).get(pm)):
-                continue
+        results: list[dict[str, Any]] = []
+        for gkey, rows in active_rounds(self._load()).items():
+            r = rows[0]
             if group and group.lower() not in str(r.get("group_label") or "").lower() and group.lower() not in str(r.get("group_key") or "").lower():
-                continue
-            if model and model.lower() not in str(r.get("model") or "").lower():
                 continue
             if dataset and dataset.lower() not in str(r.get("dataset") or "").lower():
                 continue
-            gkey = str(r.get("group_key") or "default")
-            if r.get("verdict") == "baseline":
-                grouped[gkey] = [r]
-            else:
-                grouped[gkey].append(r)
-
-        results: list[dict[str, Any]] = []
-        for gkey, rows in grouped.items():
+            if model:
+                rows = [item for item in rows if model.lower() in str(item.get("model") or "").lower()]
+                if not rows:
+                    continue
             pm = rows[0]["primary_metric"]
             higher = bool(rows[0].get("higher_is_better", True))
             best_rec = (
@@ -62,7 +51,7 @@ class ExperimentQuery:
             results.append(
                 {
                     "group_label": rows[0].get("group_label", gkey),
-                    "baseline_id": rows[0].get("exp_id"),
+                    "baseline_id": r.get("exp_id"),
                     "count": len(rows),
                     "best": best_rec,
                 }
@@ -77,6 +66,12 @@ class ExperimentQuery:
 
     def get_by_id(self, exp_id: str) -> dict[str, Any] | None:
         return self.registry.get_record(exp_id=exp_id)
+
+    def graph(self, exp_id: str) -> dict[str, Any]:
+        graphs = module_graphs(self._load(), exp_id)
+        if not graphs:
+            raise ValueError(f"No module graph for {exp_id}. Record modules and a valid baseline first.")
+        return graphs[0]
 
     def compare(self, exp_ids: Sequence[str]) -> dict[str, Any]:
         records = self._load()
@@ -114,6 +109,14 @@ class ExperimentQuery:
             vals = {json.dumps(r.get(f), sort_keys=True, ensure_ascii=False) for r in selected}
             if len(vals) > 1:
                 differences.append(f)
+        for field in ("custom_group", "graph_model", "parameter_range", "protocol_digest"):
+            if len({json.dumps((r.get("comparability") or {}).get(field)) for r in selected}) > 1:
+                differences.append(field)
+        if any(r.get("modules") is not None for r in selected):
+            if len({r.get("baseline_id") for r in selected}) > 1:
+                differences.append("baseline_id")
+            if any(r.get("status") != "completed" for r in selected):
+                differences.append("status")
 
         all_param_keys = sorted({k for r in selected for k in (r.get("params") or {}).keys()})
         param_diff: dict[str, dict[str, Any]] = {}
@@ -134,7 +137,7 @@ class ExperimentQuery:
             for r in selected:
                 val = (r.get("metrics") or {}).get(k)
                 delta = None
-                if is_finite_number(val) and is_finite_number(base_val):
+                if not differences and is_finite_number(val) and is_finite_number(base_val):
                     delta = round(float(val) - float(base_val), 10)
                 entry[r["exp_id"]] = {"value": val, "delta_vs_first": delta}
             metric_comparison[k] = entry
@@ -147,6 +150,8 @@ class ExperimentQuery:
                 {
                     "exp_id": r["exp_id"],
                     "model": r.get("model"),
+                    "modules": r.get("modules"),
+                    "parameter_count": r.get("parameter_count"),
                     "status": r.get("status"),
                     "verdict": r.get("verdict"),
                     "change": r.get("change"),
@@ -261,14 +266,17 @@ def _brief_line(r: Mapping[str, Any]) -> str:
     db = r.get("delta_baseline")
     db_str = f"{float(db):+.4f}" if is_finite_number(db) else "—"
     tag = r.get("verdict") if r.get("status") == "completed" and r.get("verdict") else r.get("status")
+    modules = f"modules={r['modules']} | " if r.get("modules") is not None else ""
     return (
         f"{r['exp_id']} | {tag} | model={r.get('model')} | "
-        f"{pm}={val_str} (Δbase={db_str}) | parent={r.get('parent_id') or '—'} | "
+        f"{modules}{pm}={val_str} (Δbase={db_str}) | parent={r.get('parent_id') or '—'} | "
         f"{r.get('change') or ''}"
     )
 
 
 def format_query_human(mode: str, payload: Any) -> str:
+    if mode == "graph":
+        return render_graph(payload)
     if mode == "best":
         if not payload:
             return "No completed experiments found."
@@ -301,6 +309,8 @@ def format_query_human(mode: str, payload: Any) -> str:
             f"MLflow      : sync={r.get('sync_status')} | run_id={r.get('mlflow_run_id') or '—'} | url={r.get('mlflow_run_url') or '—'}",
             f"Git/Code    : {r.get('git_commit')} | code_digest={r.get('code_digest') or '—'}",
         ]
+        if r.get("modules") is not None:
+            lines.append(f"Modules     : {r['modules']} | parameter_count={r.get('parameter_count')}")
         if r.get("error_message"):
             lines.append(f"Error       : [{r.get('error_type')}] ({r.get('error_stage')}) {r.get('error_message')}")
         return "\n".join(lines)
@@ -314,9 +324,10 @@ def format_query_human(mode: str, payload: Any) -> str:
             "Experiments:",
         ]
         for exp in c["experiments"]:
+            modules = f"modules={exp['modules']} | " if exp.get("modules") is not None else ""
             lines.append(
                 f"  - {exp['exp_id']} | model={exp['model']} | {exp['verdict'] or exp['status']} | "
-                f"{exp['primary_metric']}={exp['primary_value']} | change={exp['change']}"
+                f"{modules}{exp['primary_metric']}={exp['primary_value']} | change={exp['change']}"
             )
         lines.append("\nChanged Params:")
         if not c["param_diff"]:
@@ -378,6 +389,7 @@ def build_query_parser() -> argparse.ArgumentParser:
     parser.add_argument("--group", default=None, help="Filter by comparability group substring.")
     parser.add_argument("--keyword", default=None, help="Search across hypothesis, change, analysis, notes, errors.")
     parser.add_argument("--lineage", default=None, help="Show ancestors and descendants for an experiment ID.")
+    parser.add_argument("--graph", metavar="EXP_ID", help="Single-module comparisons and proposals in this baseline round.")
     parser.add_argument("--failed", action="store_true", help="Show only failed/interrupted/invalid runs.")
     parser.add_argument("--pending-sync", action="store_true", help="Show only runs pending MLflow sync.")
     parser.add_argument("--json", action="store_true", help="Output structured JSON for AI Agents.")
@@ -391,9 +403,12 @@ def run_query_cli(argv: Sequence[str] | None = None) -> int:
     q = ExperimentQuery(workspace_root=args.workspace)
 
     try:
-        if args.best:
+        if args.graph:
+            mode = "graph"
+            data = q.graph(args.graph)
+        elif args.best:
             mode = "best"
-            data: Any = q.best(group=args.group, model=args.model, dataset=args.dataset)
+            data = q.best(group=args.group, model=args.model, dataset=args.dataset)
         elif args.exp_id:
             mode = "single"
             data = q.get_by_id(args.exp_id)

@@ -1,4 +1,6 @@
-# AI Agent 科研实验管理系统（v0.2.0）
+# AI Agent 科研实验管理系统（v0.3.0）
+
+[版本说明与升级注意事项](CHANGELOG.md)
 
 [English Documentation (README.en.md)](README.en.md) | [架构说明](docs/architecture.md) | [快速上手](docs/quickstart.md) | [评估协议](docs/experiment_protocol.md) | [Agent 工作流](docs/agent_workflow.md)
 
@@ -6,107 +8,42 @@
 
 ---
 
-## 保持母版纯净
+## 核心架构
 
-在母版根目录安装依赖后运行以下命令。请把父目录换成母版之外的位置。
+研究者与 AI Agent 根据历史结果提出假设。训练代码通过统一接口记录一次，系统就能在本地判优、更新看板，并将指标同步到 MLflow。
+
+```mermaid
+flowchart TD
+    A["研究者与 AI Agent"] --> P["校验评估器 · 复现基线 · 审核并冻结"]
+    P -->|准入检查| B["训练与评估"]
+    B -->|参数、逐轮指标、最终结果| C["统一记录接口<br/>ExperimentTracker"]
+    C --> D[("本地实验记录<br/>按可比组判优并追加到账本")]
+    D --> E["历史查询 · 排行榜 · 实验谱系 · 模块对照图"]
+    E -->|用历史证据指导下一轮| A
+    D --> F["权重保护与清理预览"]
+    C -. 在线同步 .-> G["MLflow<br/>训练曲线与实验对比"]
+    D -. 恢复后补传 .-> G
+    style D fill:#d9f4e9,stroke:#16765b,color:#103e33,stroke-width:2px
+```
+
+**实线是本地流程，虚线是可选同步。** MLflow 离线时，训练和本地记账照常进行。服务恢复后，运行 `python scripts/sync_mlflow.py` 补传。
+
+## 快速上手
+
+准备 Git 和 Python 3.9+。从 Git 克隆的母版创建独立项目，在副本中配置环境并开展研究。
 
 ```powershell
+git clone --branch v0.3.0 https://github.com/Trueuss/MVP_mlflow-view-process.git
+Set-Location MVP_mlflow-view-process
+python -m pip install -r requirements.txt
 python scripts/check_clean.py --json
-python scripts/init_project.py --name MVP-Test --path E:\code
-Set-Location E:\code\MVP-Test
+python examples/demo_evaluation.py
+python scripts/init_project.py --name MyResearch --path ..
+Set-Location ../MyResearch
 python scripts/doctor.py --json
 ```
 
-纯净检查只读，返回码 0 表示通过，1 表示发现问题。它检查 Git 改动、账本、模型登记、实验目录、本机映射和常见权重、数据库文件，跳过 Python 工具缓存。它不扫描文件内容中的敏感信息。实验副本含本机映射，日常自检应使用 `doctor.py`。
-
-初始化从 Git 工作区复制框架源码和指定模板文件，沿用母版跟踪配置，重设项目名和本机服务地址，生成空账本、看板、模型注册表和本机环境映射。目标目录必须不存在。新仓库为独立的 `main` 分支，无远程、无初始提交。检查文件后自行提交。若设置过 `EXP_MANAGER_ROOT`，请在运行实验前清除它或指向新项目。
-
-默认选择 5001–5100 中首个可绑定端口，不启动服务或预留端口。多个项目可能在服务关闭时选到同一端口，可用 `--port 5012` 显式区分。初始化不会安装模型或创建 Conda 环境。
-
-## 核心特性
-
-- **固定文件夹系统**：根目录白名单由 `configs/tracking.yaml` 与 `scripts/doctor.py` 强制校验，阻止 Agent 随意新建 `test2/`、`model_new/` 等野目录。
-- **多模型 & 多虚拟环境统一管理**：所有模型登记在 `configs/models.yaml` 并固定在 `models/<model_id>/`；本机环境路径隔离在 gitignored 的 `configs/env.local.yaml`；通过 `scripts/run_model.py` 一键跨环境启动对比实验。
-- **纯标准库 MLflow REST v2.0 客户端**：**训练环境无需安装或升级 `mlflow`**，绝不破坏已有 PyTorch / CUDA 依赖；服务端独立运行，断线自动降级为 `pending_sync`，恢复后幂等补传。
-- **单一事实源 + 非破坏性修订**：`experiments.jsonl` 仅追加运行事实，`experiments_amendments.jsonl` 仅记录人工/Agent 后验分析，MLflow 同步状态独立存放在 `tracking/sync_state.json` 并批量落盘。
-- **自动化看板、谱系与安全权重管理**：自动生成 `LEADERBOARD.md` 与 `EXPERIMENT_TREE.md`（文本树 + Mermaid），权重清理默认 `dry-run` 并支持多重安全边界校验。
-
----
-
-## 目录结构（固定白名单）
-
-```text
-<project-root>/
-├── AGENTS.md                      # AI Agent 唯一总规范（CLAUDE.md 指向本文件）
-├── pyproject.toml                 # 支持 pip install -e .
-├── exp_logger.py                  # 统一记录入口（可直接运行重建看板）
-├── experiments.jsonl              # 唯一追加式实验账本（禁止手改）
-├── LEADERBOARD.md                 # 自动生成分组看板
-├── EXPERIMENT_TREE.md             # 自动生成实验谱系（文本树 + Mermaid）
-├── configs/
-│   ├── tracking.yaml              # 目录白名单、模型严格模式、MLflow 与保护策略
-│   ├── models.yaml                # ★ 多模型注册表（提交 Git，不含本机路径）
-│   ├── env.local.yaml.example     # 本机虚拟环境路径映射模板
-│   └── experiments/               # 实验与消融 YAML 配置
-├── data/                          # 数据集与冻结划分（data/splits/）
-├── models/                        # ★ 唯一模型代码区（每个模型一个固定目录）
-├── runs/                          # 唯一运行输出区（runs/YYYY-MM-DD/<run_uid>/）
-├── mlflow_storage/                # MLflow 本地 SQLite + Artifacts
-├── experiment_manager/            # 核心框架包（单一纯标准库 REST v2.0 客户端）
-├── scripts/
-│   ├── doctor.py                  # ★ 环境、目录白名单与模型登记一键自检
-│   ├── start_mlflow.py            # 跨平台 MLflow 服务启动器（另有 .ps1 薄封装）
-│   ├── run_model.py               # ★ 多模型 / 多虚拟环境统一启动入口
-│   ├── query_experiments.py       # Agent 实验查询 CLI（人类可读 + JSON）
-│   ├── sync_mlflow.py             # 离线记录幂等补传
-│   ├── clean_checkpoints.py       # 权重保护审计与 dry-run 清理预览
-│   └── rebuild_dashboard.py       # 重建看板与谱系
-├── examples/
-│   ├── minimal_pytorch.py         # 最小 PyTorch 接入模板
-│   └── demo_full.py               # 全能力隔离演示（默认临时目录，不污染仓库）
-├── tests/                         # 自动化测试套件
-└── docs/                          # 架构、协议、快速上手与 Agent 工作流
-```
-
----
-
-## 1 分钟快速启动（跨平台）
-
-```bash
-# 1. 拉取仓库并做最小安装（不改动 PyTorch/CUDA）
-git clone <your-repo-url>
-cd <project-root>
-pip install -e .
-
-# 2. （可选）准备独立 MLflow 服务端环境（推荐与训练环境解耦）
-conda create -n mlflow-server python=3.11 -y
-conda activate mlflow-server
-pip install "mlflow>=2.14" PyYAML
-
-# 3. 复制本机环境映射模板并填写各虚拟环境 python 路径（已 gitignore）
-cp configs/env.local.yaml.example configs/env.local.yaml
-
-# 4. 运行一键自检（Agent 接管仓库后的第一条命令）
-python scripts/doctor.py --json
-```
-
-> Windows PowerShell 下可用 `Copy-Item configs/env.local.yaml.example configs/env.local.yaml` 替代 `cp`，启动服务既可用 `python scripts/start_mlflow.py`，也可用薄封装 `.\scripts\start_mlflow.ps1`。
-
----
-
-## 启动 MLflow 与查看 UI
-
-```bash
-python scripts/start_mlflow.py
-# 后台启动：
-python scripts/start_mlflow.py --background
-# 指定端口或存储目录：
-python scripts/start_mlflow.py --port 5000 --storage-dir ./mlflow_storage
-```
-
-打开浏览器访问：<http://127.0.0.1:5000>（默认仅监听本机 `127.0.0.1`）。
-
----
+演示使用临时项目和合成预测。工作区自检正常时，评测协议仍可能为 uninitialized。请依次登记模型、校验评估器、复现候选基线并审核报告，再启动正式实验。
 
 ## 接入多个模型与多个虚拟环境
 
@@ -136,55 +73,98 @@ python scripts/start_mlflow.py --port 5000 --storage-dir ./mlflow_storage
      env_model_a: "/path/to/envs/model_a/bin/python"
      env_model_b: "/path/to/envs/model_b/bin/python"
    ```
-4. 统一通过 `run_model.py` 启动对比实验（会自动注入 `PYTHONPATH`、`EXP_MANAGER_ROOT`、`EXP_MODEL_ID`、`EXP_TRACKING_URI`，且无需在各模型环境里安装 `mlflow`）：
-   ```bash
-   python scripts/run_model.py --list
-   python scripts/run_model.py --model my_model --config configs/experiments/example_experiment.yaml -- --lr 5e-4
-   ```
+4. 运行 `python scripts/run_model.py --list` 检查登记结果。每个训练环境需能导入 PyYAML。
 
-当 `configs/models.yaml` 中存在已登记模型且 `workspace.model_registry_mode: "strict"` 时，未登记的“野生模型名”会被 `ExperimentTracker` 直接拦截报错。
+## 接入训练脚本
 
----
-
-## 接入训练脚本（极简 API）
-
-完整示例见 [examples/minimal_pytorch.py](examples/minimal_pytorch.py)：
+参见 [训练入口示例](examples/minimal_pytorch.py)。示例中的预测是合成的，真实训练使用自己的训练与验证函数。候选复现和正式运行共用一个入口。
 
 ```python
-from exp_logger import ExperimentTracker, compute_split_digest
+import os
+from pathlib import Path
+import yaml
+from exp_logger import ExperimentTracker
 
-split_digest = compute_split_digest(train_ids, val_ids, test_ids)
-
+cfg = yaml.safe_load(Path(os.environ["EXP_CONFIG_PATH"]).read_text(encoding="utf-8"))
 with ExperimentTracker(
-    project="MyResearch",
-    experiment="Model-Ablation",
-    model_name="my_model",
-    hypothesis="降低学习率缓解训练后期震荡",
-    change="lr 1e-3 -> 5e-4",
-    parent_id="exp_001",        # 首次 Baseline 设为 None
-    config={"lr": 5e-4, "epochs": 20, "batch_size": 32, "seed": 42},
-    protocol={
-        "dataset": "MyDataset",
-        "dataset_version": "v1.0",
-        "split_name": "split_v1",
-        "split_digest": split_digest,
-        "task_type": "classification",
-        "protocol_id": "protocol_v1",
-        "training_budget": "epochs=20",
-        "sampling_strategy": "standard",
-        "primary_metric": "val_f1",
-        "higher_is_better": True,
-    },
-    retention={"is_ablation": False, "retention_reason": ""},
+    project=cfg["project"], experiment=cfg["experiment"], protocol=cfg["protocol"],
+    config=cfg["training"], resources=cfg["resources"], modules=cfg.get("modules"),
+    parent_id=cfg.get("parent_id"), change=cfg["change"], hypothesis=cfg["hypothesis"],
 ) as tracker:
-    for epoch in range(20):
-        tracker.log_metrics({"train_loss": train_loss, "val_loss": val_loss, "val_f1": val_f1}, step=epoch)
-    tracker.finish(metrics={"val_loss": val_loss, "val_f1": val_f1}, checkpoint_path=ckpt_path)
+    for epoch in range(cfg["training"]["epochs"]):
+        loss = train_epoch()
+        y_val, pred_val = validate_model()
+        tracker.log_metrics({"train_loss": loss}, step=epoch)
+        tracker.log_predictions(y_val, pred_val, step=epoch)
+    tracker.finish(checkpoint_path=ckpt_path)
 ```
 
-已完成的实验可直接调用 `log_experiment(...)` 登记；多种子结果可用 `log_multiseed_summary(...)` 计算均值与标准差。
+主指标由统一评估器计算。已完成的实验通过 `log_experiment(..., validation_predictions=[(step, y_val, pred_val)], ...)` 重新评分。
 
----
+## 正式训练前先验收评测框架
+
+先运行 `python examples/demo_evaluation.py` 体验完整流程。演示在临时项目使用合成预测，自动清理。真实项目在登记模型后按[评测操作指南](docs/evaluation.md)执行。框架管理训练条件、统一评分、资源、统计与基线验收，沿用研究者选定的固定基准。
+
+```powershell
+python scripts/evaluation.py init --id protocol_v1
+# 先按实际任务编辑 configs/protocols/protocol_v1.yaml 及实验配置
+python scripts/evaluation.py validate
+# 每个计划种子准备一份配置，分别运行下方候选命令
+python scripts/run_model.py --candidate --model my_model --config configs/experiments/example_experiment.yaml
+python scripts/evaluation.py status
+# 由研究者审核报告，再填入该报告的 approval_digest
+$approval = Read-Host "approval_digest"
+python scripts/evaluation.py freeze --approve $approval
+```
+
+新项目默认启用准入检查。候选不计入正式账本，冻结后才登记为可信 Baseline。后续正式训练省略 `--candidate`。旧项目运行 init 即可启用。
+
+
+冻结后，基于基线配置创建 `add_a.yaml`，填写对应种子的 `parent_id`、`modules: [A]`、实际资源数值、假设和改动。预览通过后再执行。
+
+```powershell
+python scripts/run_model.py --model my_model --config configs/experiments/add_a.yaml --dry-run --json
+python scripts/run_model.py --model my_model --config configs/experiments/add_a.yaml
+```
+
+## 模块对照图
+
+用 `parent_id` 记录训练起点，用 `modules` 记录本次实际启用的全部可选模块。系统自动找出同一基线轮次、同一可比组中只差一个模块的实验。即使 A+B 从 A 出发，也能同时与 B 对照。
+
+以下为演示程序的合成验证集 F1，边上标注加入模块后的增益。
+
+```mermaid
+flowchart TD
+    base["Baseline · 0.80"] -->|"+A  +0.05"| a["A · 0.85"]
+    base -->|"+B  +0.03"| b["B · 0.83"]
+    base -->|"+C  +0.01"| c["C · 0.81"]
+    a -->|"+B  +0.03"| ab["A+B · 0.88"]
+    b -->|"+A  +0.05"| ab
+    a -->|"+C  +0.01"| ac["A+C · 0.86"]
+    c -->|"+A  +0.05"| ac
+    style ab fill:#dcfce7,stroke:#15803d,color:#14532d,stroke-width:3px
+```
+
+A+C 相对 A 提升了 0.01，但未超过当时最优的 A+B，因此仍判为 `discard`。这条对照仍可用于提出下一轮假设。
+
+```powershell
+# 在临时目录演示两轮判优，自动清理，不启动训练
+python examples/demo_module_graph.py
+# 在已记录模块的科研工作区，传入该轮任一实验编号
+python scripts/query_experiments.py --graph exp_001 --json
+```
+
+自动生成的 `EXPERIMENT_TREE.md` 同时展示训练谱系和模块对照图。详见[接入示例与推荐规则](docs/experiment_protocol.md#4-模块对照图)。
+
+## MLflow 与离线恢复
+
+优先复用独立的 MLflow 环境。首次安装可运行 `conda create -n mlflow-server python=3.11 -y` 和 `conda run -n mlflow-server python -m pip install "mlflow>=2.14"`。若未自动识别，在环境映射中填写 `envs.mlflow_server` 的 Python 路径。
+
+```powershell
+python scripts/start_mlflow.py
+```
+
+打开终端输出的本机地址。母版默认 5000，独立项目通常从 5001 开始。另开终端执行 `python scripts/sync_mlflow.py --dry-run` 预览，再运行 `python scripts/sync_mlflow.py` 补传。
 
 ## 常用运维与 Agent 查询命令
 
@@ -198,6 +178,8 @@ python scripts/query_experiments.py --verdict discard
 python scripts/query_experiments.py --failed
 python scripts/query_experiments.py --keyword attention
 python scripts/query_experiments.py --lineage exp_002
+python scripts/query_experiments.py --graph exp_001 --json
+python scripts/query_experiments.py --pending-sync --json
 
 # 补传离线记录（幂等，只更新 tracking/sync_state.json）
 python scripts/sync_mlflow.py --dry-run
@@ -205,25 +187,83 @@ python scripts/sync_mlflow.py
 
 # 权重安全审计（默认 dry-run，不删除真实文件）
 python scripts/clean_checkpoints.py
-# 确认无误后需同时指定两个开关才执行单文件删除：
-python scripts/clean_checkpoints.py --execute --confirm-delete
+
 
 # 重建看板与谱系 / 运行隔离演示 / 运行测试
 python scripts/rebuild_dashboard.py
 python examples/demo_full.py
-pytest -p no:cacheprovider tests -v
+python -m pytest -p no:cacheprovider tests -v
 ```
 
----
+## 保持母版纯净
 
-## 如何让 AI Agent 接管本仓库
+在母版根目录安装依赖后运行以下命令。请把父目录换成母版之外的位置。
 
-1. 在 Agent 会话中打开仓库根目录（`CLAUDE.md` 与 `AGENTS.md` 均可自动引导规则）。
-2. 让 Agent 先跑 `python scripts/doctor.py --json` 确认目录合规、已登记模型与 MLflow 状态。
-3. 提醒 Agent：所有实验只在 `models/<model_id>/` 内就地迭代，禁止新建未登记目录，完成后按 `AGENTS.md` 的三行模板汇报。
+```powershell
+python scripts/check_clean.py --json
+python scripts/init_project.py --name MVP-Test --path E:\code
+Set-Location E:\code\MVP-Test
+python scripts/doctor.py --json
+```
 
----
+纯净检查只读，返回码 0 表示通过，1 表示发现问题。它检查 Git 改动、账本、模型登记、实验目录、本机映射和常见权重、数据库文件，跳过 Python 工具缓存。它不扫描文件内容中的敏感信息。实验副本含本机映射，日常自检应使用 `doctor.py`。
 
-## 边界说明（v0.2.0）
+初始化从 Git 工作区复制框架源码和指定模板文件，沿用母版跟踪配置，重设项目名和本机服务地址，生成空账本、看板、模型注册表和本机环境映射。目标目录必须不存在。新仓库为独立的 `main` 分支，无远程、无初始提交。检查文件后自行提交。若设置过 `EXP_MANAGER_ROOT`，请在运行实验前清除它或指向新项目。
 
-刻意不包含自定义 Web 前端、Docker/K8s、云端存储、分布式调度、自动 HPO、LLM API 调用或向量数据库，保持系统长期稳定、精简、可读。
+默认选择 5001–5100 中首个可绑定端口，不启动服务或预留端口。多个项目可能在服务关闭时选到同一端口，可用 `--port 5012` 显式区分。初始化不会安装模型或创建 Conda 环境。
+
+## 核心特性
+
+- **固定文件夹系统**：根目录白名单由 `configs/tracking.yaml` 与 `scripts/doctor.py` 强制校验，阻止 Agent 随意新建 `test2/`、`model_new/` 等野目录。
+- **多模型 & 多虚拟环境统一管理**：所有模型登记在 `configs/models.yaml` 并固定在 `models/<model_id>/`；本机环境路径隔离在 gitignored 的 `configs/env.local.yaml`；通过 `scripts/run_model.py` 一键跨环境启动对比实验。
+- **纯标准库 MLflow REST v2.0 客户端**：**训练环境无需安装或升级 `mlflow`**，绝不破坏已有 PyTorch / CUDA 依赖；服务端独立运行，断线自动降级为 `pending_sync`，恢复后幂等补传。
+- **单一事实源 + 非破坏性修订**：`experiments.jsonl` 仅追加运行事实，`experiments_amendments.jsonl` 仅记录人工/Agent 后验分析，MLflow 同步状态独立存放在 `tracking/sync_state.json` 并批量落盘。
+- **自动化看板、谱系与安全权重管理**：自动生成 `LEADERBOARD.md` 与 `EXPERIMENT_TREE.md`（文本树 + Mermaid），权重清理默认 `dry-run` 并支持多重安全边界校验。
+
+## 目录结构（固定白名单）
+
+```text
+<project-root>/
+├── AGENTS.md                      # AI Agent 唯一总规范（CLAUDE.md 指向本文件）
+├── pyproject.toml                 # 支持 pip install -e .
+├── exp_logger.py                  # 统一记录入口（可直接运行重建看板）
+├── experiments.jsonl              # 唯一追加式实验账本（禁止手改）
+├── LEADERBOARD.md                 # 自动生成分组看板
+├── EXPERIMENT_TREE.md             # 自动生成实验谱系（文本树 + Mermaid）
+├── configs/
+│   ├── evaluation.example.yaml    # 评测协议模板
+│   ├── protocols/                 # 初始化后生成，存放协议 YAML 和 state.json
+│   ├── tracking.yaml              # 目录白名单、模型严格模式、MLflow 与保护策略
+│   ├── models.yaml                # ★ 多模型注册表（提交 Git，不含本机路径）
+│   ├── env.local.yaml.example     # 本机虚拟环境路径映射模板
+│   └── experiments/               # 实验与消融 YAML 配置
+├── data/                          # 数据集与冻结划分（data/splits/）
+├── models/                        # ★ 唯一模型代码区（每个模型一个固定目录）
+├── runs/                          # 唯一运行输出区（runs/YYYY-MM-DD/<run_uid>/）
+├── mlflow_storage/                # MLflow 本地 SQLite + Artifacts
+├── experiment_manager/            # 核心框架包（单一纯标准库 REST v2.0 客户端）
+├── scripts/
+│   ├── init_project.py            # 创建独立科研项目
+│   ├── check_clean.py             # 母版纯净检查
+│   ├── evaluation.py              # 评测自检、验收冻结、归档与作废
+│   ├── doctor.py                  # ★ 环境、目录白名单与模型登记一键自检
+│   ├── start_mlflow.py            # 跨平台 MLflow 服务启动器（另有 .ps1 薄封装）
+│   ├── run_model.py               # ★ 多模型 / 多虚拟环境统一启动入口
+│   ├── query_experiments.py       # Agent 实验查询 CLI（人类可读 + JSON）
+│   ├── sync_mlflow.py             # 离线记录幂等补传
+│   ├── clean_checkpoints.py       # 权重保护审计与 dry-run 清理预览
+│   └── rebuild_dashboard.py       # 重建看板与谱系
+├── examples/
+│   ├── demo_evaluation.py         # 独立评测流程演示
+│   ├── demo_module_graph.py       # 两轮模块对照演示
+│   ├── minimal_pytorch.py         # 最小 PyTorch 接入模板
+│   └── demo_full.py               # 全能力隔离演示（默认临时目录，不污染仓库）
+├── tests/                         # 自动化测试套件
+└── docs/                          # 架构、协议、快速上手与 Agent 工作流
+```
+
+## Agent 接续与功能边界
+
+先读 [AGENTS.md](AGENTS.md) 和[评测指南](docs/evaluation.md)。核对工作区和协议，查询失败记录与模块图，再提出单变量改动。真实协议由研究者确认，权重清理仅预览。开发环境需安装 pytest 和 psutil，在线集成测试另需能发现 MLflow 服务端命令。
+
+本版提供本地 CLI 和 Python 工作流。模块交互效应分析、自动论文制表及可安装的 Agent 插件仍待开发。
