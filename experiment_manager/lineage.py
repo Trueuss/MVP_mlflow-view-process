@@ -9,7 +9,7 @@ from typing import Any, Mapping, Sequence
 
 from .registry import ExperimentRegistry
 from .module_graph import module_graphs, render_graph
-from .utils import atomic_write_text, is_finite_number, parse_exp_id, resolve_workspace_root
+from .utils import atomic_write_text, is_finite_number, parse_exp_id
 
 
 def _sanitize_mermaid_label(text: str, max_len: int = 90) -> str:
@@ -250,6 +250,12 @@ def render_experiment_tree(records: Sequence[Mapping[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def has_relationships(records: Sequence[Mapping[str, Any]]) -> bool:
+    return any(r.get("parent_id") for r in records) or any(
+        graph["edges"] for graph in module_graphs(records)
+    )
+
+
 def write_experiment_tree(
     registry: ExperimentRegistry | None = None,
     *,
@@ -258,6 +264,8 @@ def write_experiment_tree(
     """Rebuild and atomically write EXPERIMENT_TREE.md inside workspace_root."""
     reg = registry or ExperimentRegistry(workspace_root=workspace_root)
     records = reg.load_records(apply_amendments=True, merge_sync_state=True)
+    target = reg.layout.graph
+    if reg.layout.compact and not target.exists() and not has_relationships(records):
+        return target
     content = render_experiment_tree(records)
-    target = resolve_workspace_root(reg.workspace_root) / "EXPERIMENT_TREE.md"
     return atomic_write_text(target, content)

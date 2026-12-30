@@ -26,7 +26,7 @@ def demo():
                 raise RuntimeError(result.stdout + result.stderr)
             return result.stdout
 
-        cli("init_project.py", "--name", ws.name, "--path", temp, cwd=ROOT)
+        cli("init_project.py", "--full", "--name", ws.name, "--path", temp, cwd=ROOT)
         model = ws / "models/my_model"
         model.mkdir()
         shutil.copyfile(ws / "examples/minimal_pytorch.py", model / "train.py")

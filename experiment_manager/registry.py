@@ -12,6 +12,7 @@ from typing import Any, Mapping, Sequence
 
 from .module_graph import module_fields
 from .evaluation_protocol import Protocol, check_run, context, digest, require, required
+from .layout import Layout
 from .utils import (
     append_jsonl,
     atomic_write_json,
@@ -155,15 +156,16 @@ class ExperimentRegistry:
     ) -> None:
         self.workspace_root = resolve_workspace_root(workspace_root)
         self.config = dict(config) if config is not None else load_tracking_config(self.workspace_root)
-        self.ledger_file = self.workspace_root / "experiments.jsonl"
-        self.amendments_file = self.workspace_root / "experiments_amendments.jsonl"
-        self.sync_state_file = self.workspace_root / "tracking" / "sync_state.json"
+        self.layout = Layout(self.workspace_root)
+        self.ledger_file = self.layout.ledger
+        self.amendments_file = self.layout.amendments
+        self.sync_state_file = self.layout.sync
 
     def ensure_initialized(self) -> None:
         """Ensure ledger file exists (empty if new workspace)."""
-        self.workspace_root.mkdir(parents=True, exist_ok=True)
+        self.ledger_file.parent.mkdir(parents=True, exist_ok=True)
         if not self.ledger_file.exists():
-            self.ledger_file.write_text("", encoding="utf-8")
+            self.ledger_file.touch()
 
     def load_raw_records(self) -> list[dict[str, Any]]:
         """Load immutable raw experiment records from experiments.jsonl."""
@@ -305,7 +307,6 @@ class ExperimentRegistry:
         default_min_delta = float(self.config.get("verdict", {}).get("min_delta", 0.0))
 
         with workspace_lock(self.workspace_root):
-            self.ensure_initialized()
             records = self.load_records(apply_amendments=True, merge_sync_state=False)
 
             for existing in records:

@@ -1,5 +1,21 @@
 # 系统架构说明 (Architecture)
 
+## 单仓库，两种工作区
+
+- 开发仓库维护框架实现、测试、演示和文档。默认初始化在临时目录中以明确的运行文件清单构建 wheel，随精简项目分发。生成过程不向训练环境安装依赖。
+- 精简项目用 `configs/tracking.yaml` 中的 `workspace.layout: compact` 识别。命令行入口为 `research` 或 `python -m experiment_manager`。从当前目录向上查找项目，遇到其他 Git 根目录停止。显式 `--workspace` 优先。当前项目和环境变量冲突时拒绝自动选取。
+- 旧项目和 `--full` 保持原布局。脚本与 CLI 复用 `experiment_manager/commands/` 的实现。两套路径由 `layout.py` 选择，禁止通过直接改配置切换已有账本的位置。
+
+| 产物 | 精简项目 | 旧项目及完整副本 |
+|---|---|---|
+| 运行账本 | `.research/experiments.jsonl` | `experiments.jsonl` |
+| 修订 | `.research/amendments.jsonl` | `experiments_amendments.jsonl` |
+| 同步 | `.research/sync_state.json` | `tracking/sync_state.json` |
+| 本地 MLflow | `.research/mlflow/` | `mlflow_storage/` |
+| 实验关系 | `EXPERIMENT_GRAPH.md` | `EXPERIMENT_TREE.md` |
+
+精简项目首次正式入账后才写看板，有训练来源或单模块对照边时才创建实验图。只读查询不会初始化账本。下文采用完整副本的路径举例。
+
 ## 核心原则
 
 1. **固定目录契约**：顶层目录白名单与 `models/` 注册表由代码校验，防止长期实验中目录散乱。

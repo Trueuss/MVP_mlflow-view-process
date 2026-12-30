@@ -116,14 +116,33 @@ def configure_utf8_console() -> None:
                 pass
 
 
+def discover_workspace(start: Path | None = None) -> Path:
+    """Find the nearest project, without crossing into an unrelated Git checkout."""
+    here = (start or Path.cwd()).resolve()
+    env = os.environ.get("EXP_MANAGER_ROOT")
+    selected = Path(env).expanduser().resolve() if env else None
+    for folder in (here, *here.parents):
+        if (folder / "configs/tracking.yaml").is_file():
+            if selected and selected != folder:
+                raise ValueError("EXP_MANAGER_ROOT conflicts with the current project. Use --workspace explicitly.")
+            return folder
+        if (folder / ".git").exists():
+            break
+    if selected and ((selected / "configs/tracking.yaml").is_file() or (selected / "experiments.jsonl").is_file()):
+        return selected
+    raise ValueError("No project found. Enter a research workspace or pass --workspace PATH.")
+
+
 def resolve_workspace_root(workspace_root: str | Path | None = None) -> Path:
-    """Resolve workspace root deterministically without relying on terminal cwd."""
+    """Explicit roots also support isolated, config-free legacy workspaces."""
     if workspace_root is not None:
         return Path(workspace_root).expanduser().resolve()
-    env_root = os.environ.get("EXP_MANAGER_ROOT")
-    if env_root:
-        return Path(env_root).expanduser().resolve()
-    return PROJECT_ROOT.resolve()
+    try:
+        return discover_workspace()
+    except ValueError:
+        if not os.environ.get("EXP_MANAGER_ROOT") and (PROJECT_ROOT / "scripts/doctor.py").is_file():
+            return PROJECT_ROOT
+        raise
 
 
 def _deep_merge(base: dict[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
@@ -147,8 +166,6 @@ def load_tracking_config(
         candidates.append(Path(config_path).expanduser().resolve())
     else:
         candidates.append(root / "configs" / "tracking.yaml")
-        if root != PROJECT_ROOT.resolve():
-            candidates.append(PROJECT_ROOT / "configs" / "tracking.yaml")
 
     loaded: dict[str, Any] = {}
     for candidate in candidates:
@@ -164,8 +181,9 @@ def load_tracking_config(
             except ImportError:
                 # Gracefully fall back to defaults if PyYAML is unavailable.
                 break
-            except Exception:
-                break
+            except yaml.YAMLError as exc:
+                raise ValueError(f"Invalid tracking configuration: {candidate}") from exc
+            raise ValueError(f"Expected a tracking configuration mapping: {candidate}")
     return _deep_merge(DEFAULT_TRACKING_CONFIG, loaded)
 
 
@@ -183,12 +201,13 @@ def _get_thread_lock(lock_path: Path) -> threading.RLock:
 def workspace_lock(workspace_root: str | Path, timeout_sec: float = 30.0) -> Iterator[None]:
     """Serialize ledger writes across threads and processes via a dedicated lock file.
 
-    Locks `<workspace_root>/.exp_manager.lock` rather than `experiments.jsonl` so
+    Locks a dedicated file separately from the ledger so
     readers (agents, editors, dashboards) are never blocked on Windows.
     """
     root = resolve_workspace_root(workspace_root)
-    root.mkdir(parents=True, exist_ok=True)
-    lock_path = root / ".exp_manager.lock"
+    from .layout import Layout
+    lock_path = Layout(root).lock
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
     tlock = _get_thread_lock(lock_path)
 
     deadline = time.monotonic() + timeout_sec
@@ -460,7 +479,7 @@ def compute_code_digest(
             elif path.is_dir():
                 files.extend(sorted(f.resolve() for f in path.rglob("*.py") if f.is_file()))
     else:
-        skip_dirs = {"__pycache__", ".git", "runs", "mlflow_storage", "demo_workspace", ".pytest_cache"}
+        skip_dirs = {"__pycache__", ".git", ".research", ".venv", "runs", "mlflow_storage", "demo_workspace", ".pytest_cache"}
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
             for fname in sorted(filenames):

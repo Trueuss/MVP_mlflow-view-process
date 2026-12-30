@@ -92,6 +92,7 @@ def resolve_env_python(
     workspace_root: str | Path | None = None,
 ) -> str:
     """Resolve a logical environment name to an executable Python interpreter path."""
+    # Keep the venv interpreter symlink. Resolving it can select the base environment.
     if not env_name or env_name.lower() in {"current", "self"}:
         return sys.executable
 
@@ -102,7 +103,7 @@ def resolve_env_python(
             return sys.executable
         candidate = Path(mapped).expanduser()
         if candidate.is_file():
-            return str(candidate.resolve())
+            return str(candidate.absolute())
         raise FileNotFoundError(
             f"Local env '{env_name}' in configs/env.local.yaml points to missing executable: {mapped}"
         )
@@ -114,7 +115,7 @@ def resolve_env_python(
     if os.environ.get(env_var):
         candidate = Path(os.environ[env_var]).expanduser()
         if candidate.is_file():
-            return str(candidate.resolve())
+            return str(candidate.absolute())
         raise FileNotFoundError(f"{env_var} points to missing executable: {candidate}")
 
     # Dynamic conda sibling lookup (portable across OS & installation drive)
@@ -122,12 +123,12 @@ def resolve_env_python(
         for rel in ("python.exe", "bin/python", "bin/python3"):
             cand = base / "envs" / env_name / rel
             if cand.is_file():
-                return str(cand.resolve())
+                return str(cand.absolute())
 
     # Allow passing a direct existing path as env_name
     direct = Path(env_name).expanduser()
     if direct.is_file():
-        return str(direct.resolve())
+        return str(direct.absolute())
 
     raise FileNotFoundError(
         f"Cannot resolve environment '{env_name}'. "
@@ -145,14 +146,14 @@ def find_mlflow_command(
         if p.is_file():
             name = p.name.lower()
             if name.startswith("mlflow"):
-                return [str(p.resolve())]
-            return [str(p.resolve()), "-m", "mlflow"]
+                return [str(p.absolute())]
+            return [str(p.absolute()), "-m", "mlflow"]
 
     env_exe = os.environ.get("MLFLOW_EXE")
     if env_exe:
         p = Path(env_exe).expanduser()
         if p.is_file():
-            return [str(p.resolve())]
+            return [str(p.absolute())]
 
     local_envs = load_local_envs(workspace_root)
     mapped = local_envs.get("mlflow_server")
@@ -160,8 +161,8 @@ def find_mlflow_command(
         p = Path(mapped).expanduser()
         if p.is_file():
             if p.name.lower().startswith("mlflow"):
-                return [str(p.resolve())]
-            return [str(p.resolve()), "-m", "mlflow"]
+                return [str(p.absolute())]
+            return [str(p.absolute()), "-m", "mlflow"]
 
     which_mlflow = shutil.which("mlflow")
     if which_mlflow:
@@ -175,7 +176,7 @@ def find_mlflow_command(
         for rel in ("Scripts/mlflow.exe", "bin/mlflow"):
             cand = base / "envs" / "mlflow-server" / rel
             if cand.is_file():
-                return [str(cand.resolve())]
+                return [str(cand.absolute())]
 
     return None
 
@@ -236,6 +237,9 @@ def resolve_model_spec(
     safe_dir, dir_reason, code_dir = check_path_safety(code_dir_raw, root)
     if not safe_dir or code_dir is None:
         raise ValueError(f"Model '{model_id}' code_dir rejected ({dir_reason}): {code_dir_raw}")
+    if cfg.get("workspace", {}).get("layout") == "compact":
+        if code_dir != root / "models" / model_id or code_dir.parent != root / "models":
+            raise ValueError(f"Model '{model_id}' must use models/{model_id}/")
     if require_under_models:
         rel_dir = code_dir.relative_to(root).as_posix()
         if not rel_dir.startswith("models/"):
@@ -281,7 +285,12 @@ def check_workspace_structure(
     cfg = dict(config) if config is not None else load_tracking_config(root)
     ws_cfg = cfg.get("workspace", {})
     allowed = {str(d).strip("/\\") for d in ws_cfg.get("allowed_top_level_dirs", [])}
-    allowed |= {"configs", "data", "models", "experiment_manager", "scripts", "runs", "mlflow_storage", "examples", "tests", "docs"}
+    compact = ws_cfg.get("layout") == "compact"
+    if compact:
+        allowed = {"configs", "data", "models", "runs", ".research"}
+    else:
+        allowed |= {"configs", "data", "models", "experiment_manager", "scripts", "runs", "mlflow_storage", "examples", "tests", "docs"}
+    missing_dirs = sorted(d for d in ("configs", "data", "models", "runs") if compact and not (root / d).is_dir())
 
     unauthorized_top_dirs: list[str] = []
     if root.is_dir():
@@ -326,12 +335,14 @@ def check_workspace_structure(
 
     ok = (
         not unauthorized_top_dirs
+        and not missing_dirs
         and not ghost_model_dirs
         and not missing_registered_paths
         and not invalid_local_envs
     )
     return {
         "ok": ok,
+        "missing_directories": missing_dirs,
         "unauthorized_top_dirs": unauthorized_top_dirs,
         "ghost_model_dirs": ghost_model_dirs,
         "missing_registered_paths": missing_registered_paths,

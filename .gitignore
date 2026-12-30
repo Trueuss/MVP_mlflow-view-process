@@ -27,6 +27,7 @@ desktop.ini
 configs/env.local.yaml
 
 # Local locks, probes & MLflow sync state
+.research/
 .exp_manager.lock
 .doctor_write_probe
 tracking/

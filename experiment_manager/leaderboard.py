@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib.parse import quote
 
+from .lineage import has_relationships
 from .registry import ExperimentRegistry, active_rounds
 from .utils import atomic_write_text, is_finite_number, resolve_workspace_root
 
@@ -75,6 +76,8 @@ def render_leaderboard(
     records: Sequence[Mapping[str, Any]],
     workspace_root: str | Path | None = None,
     tracking_uri: str | None = None,
+    *,
+    compact: bool = False,
 ) -> str:
     """Render concise, agent- and human-readable Markdown leaderboard."""
     updated = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -104,11 +107,15 @@ def render_leaderboard(
             projects.add(str(r["project"]))
 
     rounds = _build_rounds(records)
+    rebuild = "research rebuild" if compact else "python scripts/rebuild_dashboard.py"
+    graph = "EXPERIMENT_GRAPH.md" if compact else "EXPERIMENT_TREE.md"
+    graph_query = "research graph" if compact else "python scripts/query_experiments.py --graph"
+    show_graph = not compact or has_relationships(records)
 
     lines: list[str] = [
         "# 实验看板 (EXPERIMENT LEADERBOARD)",
         "",
-        f"> 自动生成于 `{updated}` · 请勿手工编辑；可通过 `python scripts/rebuild_dashboard.py` 完整重建。",
+        f"> 自动生成于 `{updated}` · 请勿手工编辑，可通过 `{rebuild}` 完整重建。",
         "",
         "## 1. 总览",
         "",
@@ -208,9 +215,9 @@ def render_leaderboard(
                 f"{_fmt_delta(r.get('delta_parent'))} | {sec_cells}"
                 f"{_cell(r.get('change', ''))} | {_mlflow_link(r, tracking_uri)} |"
             )
-        if base.get("modules") is not None:
-            lines += ["", f"[单模块对照图与下一轮建议](EXPERIMENT_TREE.md) · "
-                      f"`python scripts/query_experiments.py --graph {base['exp_id']}`"]
+        if show_graph and base.get("modules") is not None:
+            lines += ["", f"[单模块对照图与下一轮建议]({graph}) · "
+                      f"`{graph_query} {base['exp_id']}`"]
         lines.append("")
 
     # Recent 10 experiments.
@@ -265,6 +272,9 @@ def write_leaderboard(
     reg = registry or ExperimentRegistry(workspace_root=workspace_root)
     uri = tracking_uri or reg.config.get("mlflow", {}).get("tracking_uri")
     records = reg.load_records(apply_amendments=True, merge_sync_state=True)
-    content = render_leaderboard(records, workspace_root=reg.workspace_root, tracking_uri=uri)
     target = resolve_workspace_root(reg.workspace_root) / "LEADERBOARD.md"
+    if reg.layout.compact and not records:
+        return target
+    content = render_leaderboard(records, workspace_root=reg.workspace_root, tracking_uri=uri,
+                                 compact=reg.layout.compact)
     return atomic_write_text(target, content)

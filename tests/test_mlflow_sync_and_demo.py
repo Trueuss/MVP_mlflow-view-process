@@ -69,35 +69,22 @@ class TestMLflowLiveIntegration(unittest.TestCase):
         cls._srv_tmp = tempfile.TemporaryDirectory(prefix="mvp-mlflow-test-")
         cls.addClassCleanup(cls._cleanup_storage)
         storage = Path(cls._srv_tmp.name)
-        artifacts = storage / "artifacts"
-        artifacts.mkdir(parents=True, exist_ok=True)
-        db = storage / "mlflow.db"
+        (storage / "configs").mkdir()
+        (storage / "configs/tracking.yaml").write_text(
+            "evaluation_required: true\nworkspace: {layout: compact}\n", encoding="utf-8")
         cls._log_path = storage / "server.log"
         cls.port = _find_free_port()
         cls.uri = f"http://127.0.0.1:{cls.port}"
 
         env = dict(os.environ)
         env["MLFLOW_DISABLE_AGENT_HINT"] = "1"
-        args = [
-            *MLFLOW_CMD,  # type: ignore[misc]
-            "server",
-            "--backend-store-uri",
-            f"sqlite:///{db.as_posix()}",
-            "--serve-artifacts",
-            "--artifacts-destination",
-            f"file:///{artifacts.as_posix()}",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(cls.port),
-            "--workers",
-            "1",
-        ]
+        args = [sys.executable, "-B", "-m", "experiment_manager", "ui", "--workspace", str(storage),
+                "--mlflow-exe", MLFLOW_CMD[0], "--port", str(cls.port)]
         cls._log_fh = cls._log_path.open("w+", encoding="utf-8", errors="replace")
         cls.addClassCleanup(cls._log_fh.close)
         cls._proc = subprocess.Popen(
             args,
-            cwd=storage,
+            cwd=ROOT,
             start_new_session=os.name != "nt",
             env=env,
             stdout=cls._log_fh,
@@ -164,6 +151,10 @@ class TestMLflowLiveIntegration(unittest.TestCase):
         raise RuntimeError(f"MLflow test directory still exists: {tmp.name}")
 
     def test_online_rest_and_batch_offline_backfill_idempotency(self) -> None:
+        storage = Path(self._srv_tmp.name)
+        self.assertTrue((storage / ".research/mlflow/mlflow.db").is_file())
+        self.assertTrue((storage / ".research/mlflow/artifacts").is_dir())
+        self.assertFalse((storage / "mlflow_storage").exists())
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td)
             reg = ExperimentRegistry(workspace_root=ws)

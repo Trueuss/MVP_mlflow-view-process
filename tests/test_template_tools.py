@@ -33,7 +33,7 @@ class TemplateToolsTests(unittest.TestCase):
         return result.stdout
 
     def create(self, *extra, **kwargs):
-        return self.cli("init_project.py", "--name", self.project.name, "--path", self.parent,
+        return self.cli("init_project.py", "--full", "--name", self.project.name, "--path", self.parent,
                         *extra, **kwargs)
 
     def git(self, *args):
@@ -123,7 +123,7 @@ class TemplateToolsTests(unittest.TestCase):
         self.commit()
         issues = self.audit()
         self.assertTrue({"registry", "ledger", "local", "unexpected_directory"} <= issues.keys())
-        self.cli("init_project.py", "--path", self.parent, "--name", "fresh", root=ws)
+        self.cli("init_project.py", "--full", "--path", self.parent, "--name", "fresh", root=ws)
         fresh = self.parent / "fresh"
         self.assertEqual((fresh / "experiments.jsonl").read_bytes(), b"")
         for rel in ("experiments_amendments.jsonl", "models/train.py",
@@ -137,7 +137,7 @@ class TemplateToolsTests(unittest.TestCase):
         self.create()
         self.commit()
         (self.project / "configs/env.local.yaml.example").unlink()
-        self.cli("init_project.py", "--path", self.parent, "--name", "incomplete",
+        self.cli("init_project.py", "--full", "--path", self.parent, "--name", "incomplete",
                  root=self.project, success=False)
         self.assertFalse((self.parent / "incomplete").exists())
         self.assertTrue((self.project / "scripts/init_project.py").is_file())

@@ -71,4 +71,4 @@ record = log_experiment(
 - **判优**保持原有严格 `min_delta` 规则。图中高亮本轮实测主指标最优值，平局取最早记录。历史 `keep/discard` 不会随图重建而改写。局部增益不能单独证明因果或统计显著性。
 - **建议**从实测最优节点出发，每次只加减一个已观测过对照的模块。跳过本轮已尝试的组合，包括失败、中断和无效运行。按其余模块集合的对称差大小选取最近的对照，取这些边的方向性增益中位数。仅保留超过本轮基线 `min_delta` 的候选，先按距离升序、再按增益降序排列。缺少证据时返回空列表。建议不启动训练，也不保证组合可行，训练前仍应核对模块兼容性和参数预算。
 
-运行 `python scripts/query_experiments.py --graph exp_001 --json` 可查询该轮所有实测节点、对照边、排除记录和建议依据。运行 `python scripts/rebuild_dashboard.py` 从账本重建图。使用 `python examples/demo_module_graph.py` 可在临时工作区查看两轮合成示例。
+运行 `research graph exp_001 --json` 可查询该轮所有实测节点、对照边、排除记录和建议依据。运行 `research rebuild` 从账本重建图。在源码仓库使用 `python examples/demo_module_graph.py` 可在临时工作区查看两轮合成示例。

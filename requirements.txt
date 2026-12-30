@@ -2,6 +2,11 @@
 # Pure-stdlib REST v2.0 fallback works even if mlflow is not installed.
 PyYAML>=6.0
 
+# For creating portable workspaces from this source checkout only.
+# Install these build tools in a management environment.
+setuptools>=64
+wheel
+
 # Optional: MLflow Tracking Server & native Python client (install in dedicated mlflow-server env)
 # mlflow>=2.14
 

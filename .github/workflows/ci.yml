@@ -34,3 +34,15 @@ jobs:
 
       - name: Run test suite
         run: pytest -p no:cacheprovider tests -v
+
+      - name: Build portable workspace
+        if: matrix.os == 'ubuntu-latest'
+        run: python scripts/init_project.py --name MyResearch --path "${{ runner.temp }}" --zip
+
+      - name: Save portable workspace
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: research-template
+          path: ${{ runner.temp }}/MyResearch.zip
+          if-no-files-found: error

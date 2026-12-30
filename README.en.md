@@ -1,12 +1,34 @@
-# AI Agent Research Experiment Manager (v0.3.0)
+# AI Agent Research Experiment Manager (v0.4.0)
 
 [Release notes and upgrade guidance](CHANGELOG.md#english)
 
 [中文文档 (README.md)](README.md) | [Architecture](docs/architecture.md) | [Quickstart](docs/quickstart.md) | [Protocol](docs/experiment_protocol.md) | [Agent Workflow](docs/agent_workflow.md)
 
-A **lightweight, local-first MLflow experiment manager** with **zero `mlflow` dependency inside training environments**. Designed so any AI Agent can `git clone` it and immediately run disciplined, comparable, multi-model research inside a **fixed workspace directory contract**.
+**Starting a research project?** Open the extracted workspace in your agent and ask it to read AGENTS.md, check the environment, register your model and reproduce the baseline. Review the report before approving formal training.
 
----
+This repository maintains the engine and template generator together. A fresh research project contains four root files and four working directories, plus Git metadata when initialized locally.
+
+## Quick start
+
+With a portable template ZIP, extract it and open the inner project folder. Skip the build step. GitHub's source archive includes developer tools. To generate a project from a source checkout, use Git, Python 3.9+ and a dedicated build environment.
+
+```powershell
+python -m pip install PyYAML "setuptools>=64" wheel
+python scripts/init_project.py --name MyResearch --path ..
+Set-Location ../MyResearch
+```
+
+In the new workspace, install the bundled engine into a separate management environment. Skip the first two lines if one is already active.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+research doctor --json
+research eval status
+```
+
+On Linux or macOS activate with `source .venv/bin/activate`. If scripts are disabled on Windows, call the executables inside `.venv/Scripts/` directly. The pinned engine wheel ships in `configs/`. PyYAML is required in management and training environments. Use a local package source for offline installs. A healthy workspace still needs baseline approval.
 
 ## Core architecture
 
@@ -26,24 +48,7 @@ flowchart TD
     style D fill:#d9f4e9,stroke:#16765b,color:#103e33,stroke-width:2px
 ```
 
-**Solid arrows show the local workflow. Dashed arrows show optional sync.** Training and local logging continue while MLflow is offline. Run `python scripts/sync_mlflow.py` once the server is available again.
-
-## Quick start
-
-Use Git and Python 3.9+ with PyYAML. Launch from a Git checkout. Keep the template clean and work in the independent project.
-
-```powershell
-git clone --branch v0.3.0 https://github.com/Trueuss/MVP_mlflow-view-process.git
-Set-Location MVP_mlflow-view-process
-python -m pip install -r requirements.txt
-python scripts/check_clean.py --json
-python examples/demo_evaluation.py
-python scripts/init_project.py --name MyResearch --path ..
-Set-Location ../MyResearch
-python scripts/doctor.py --json
-```
-
-The demo uses synthetic predictions in a disposable project. A healthy workspace may still report an uninitialized protocol. Register a model, validate the evaluator, reproduce the baseline and review the report before formal runs.
+**Solid arrows show the local workflow. Dashed arrows show optional sync.** Training and local logging continue while MLflow is offline. Run `research sync` once the server is available again.
 
 ## Multi-Model & Multi-Virtualenv Workflow
 
@@ -73,7 +78,7 @@ The demo uses synthetic predictions in a disposable project. A healthy workspace
      env_model_a: "/path/to/envs/model_a/bin/python"
      env_model_b: "/path/to/envs/model_b/bin/python"
    ```
-4. Check registration with `python scripts/run_model.py --list`. Install PyYAML in each training environment.
+4. Check registration with `research run --list`. Install PyYAML in each training environment.
 
 ## Minimal Training Script Integration
 
@@ -101,30 +106,29 @@ with ExperimentTracker(
 
 ## Approve evaluation before formal training
 
-Run `python examples/demo_evaluation.py` for a disposable synthetic example. Register your model in a research workspace before the following steps.
+In the source checkout, run `python examples/demo_evaluation.py` for a disposable synthetic example. Register your model in a research workspace before the following steps.
 
 ```powershell
-python scripts/evaluation.py init --id protocol_v1
+research eval init --id protocol_v1
 # Edit configs/protocols/protocol_v1.yaml and the experiment config before validation.
-python scripts/evaluation.py validate
+research eval validate
 # Repeat the candidate command with a separate config for every planned seed.
-python scripts/run_model.py --candidate --model my_model --config configs/experiments/example_experiment.yaml
-python scripts/evaluation.py status
+research run --candidate --model my_model --config configs/experiments/example_experiment.yaml
+research eval status
 # Review the report before supplying its approval_digest.
 $approval = Read-Host "approval_digest"
-python scripts/evaluation.py freeze --approve $approval
+research eval freeze --approve $approval
 ```
 
 New projects enforce admission by default. Legacy workspaces opt in with init. Candidates stay outside the ledger until approval. Run one candidate per planned seed. Freeze requires the mean validation score to match the reference within absolute tolerance. Formal runs omit `--candidate`. Use `archive --reason "..."` to close a version or `invalidate --reason "..."` to exclude its results from local ranking. Initialize a fresh ID to change the protocol.
 
 Use `ablation` for fixed training settings and explicit modules. Use `comparison` for multiple models, omitting modules and declaring allowed tuning values and a per-model, per-seed configuration budget. Resource limits apply to reported measurements. Evaluation uses your existing benchmark. Built-ins score accuracy, macro F1 (fixed labels), MAE and MSE. Trusted custom Python evaluators expose `evaluate(truth, predictions)`. Supply synthetic known answers for validation. The evaluator selects the best or last reported validation epoch. Use `log_predictions` with zero-based epochs and keep raw targets out of configs. See [protocol details in Chinese](docs/evaluation.md).
 
-
 After freezing, create `add_a.yaml` from the baseline config and set `parent_id`, `modules: [A]`, the measured resource values, hypothesis and change. Preview before launching.
 
 ```powershell
-python scripts/run_model.py --model my_model --config configs/experiments/add_a.yaml --dry-run --json
-python scripts/run_model.py --model my_model --config configs/experiments/add_a.yaml
+research run --model my_model --config configs/experiments/add_a.yaml --dry-run --json
+research run --model my_model --config configs/experiments/add_a.yaml
 ```
 
 ## Module comparison graph
@@ -143,13 +147,11 @@ flowchart TD
     style ab fill:#dcfce7,stroke:#15803d,color:#14532d,stroke-width:3px
 ```
 
-These synthetic validation F1 scores illustrate why a local gain can coexist with a global `discard`. A+C improves over A by 0.01 but falls short of A+B. Each edge adds one module within a comparable baseline round. Reverse the gain for removal. Positive gains always indicate improvement. The graph and evidence for untested neighbors appear in `EXPERIMENT_TREE.md`. Suggestions are hypotheses, not predictions.
+These synthetic validation F1 scores illustrate why a local gain can coexist with a global `discard`. A+C improves over A by 0.01 but falls short of A+B. Each edge adds one module within a comparable baseline round. Reverse the gain for removal. Positive gains always indicate improvement. The graph and evidence for untested neighbors appear in `EXPERIMENT_GRAPH.md`. Suggestions are hypotheses, not predictions.
 
 ```powershell
-# Synthetic demo in a temporary workspace
-python examples/demo_module_graph.py
 # Query a recorded round using any experiment ID in that round
-python scripts/query_experiments.py --graph exp_001 --json
+research graph exp_001 --json
 ```
 
 ## MLflow and offline recovery
@@ -157,62 +159,51 @@ python scripts/query_experiments.py --graph exp_001 --json
 Reuse a separate MLflow environment. If needed, create it once with `conda create -n mlflow-server python=3.11 -y` and `conda run -n mlflow-server python -m pip install "mlflow>=2.14"`. Point `envs.mlflow_server` at its Python if auto-discovery fails.
 
 ```powershell
-python scripts/start_mlflow.py
+research ui
 ```
 
-Open the printed localhost URL. The template uses port 5000, new projects normally start at 5001. In another terminal preview pending runs with `python scripts/sync_mlflow.py --dry-run`, then run `python scripts/sync_mlflow.py`.
+Open the printed localhost URL. The template uses port 5000, new projects normally start at 5001. In another terminal preview pending runs with `research sync --dry-run`, then run `research sync`.
 
 ## Everyday Commands
 
 ```bash
-python scripts/query_experiments.py --best --json
-python scripts/query_experiments.py --recent 10
-python scripts/query_experiments.py --id exp_002
-python scripts/query_experiments.py --compare exp_001 exp_002
-python scripts/query_experiments.py --verdict discard
-python scripts/query_experiments.py --failed
-python scripts/query_experiments.py --keyword attention
-python scripts/query_experiments.py --lineage exp_002
-python scripts/query_experiments.py --graph exp_001 --json
-python scripts/query_experiments.py --pending-sync --json
+research best --json
+research query --recent 10
+research query --id exp_002
+research query --compare exp_001 exp_002
+research query --verdict discard
+research query --failed
+research query --keyword attention
+research query --lineage exp_002
+research graph exp_001 --json
+research query --pending-sync --json
 
-python scripts/sync_mlflow.py --dry-run
-python scripts/sync_mlflow.py
+research sync --dry-run
+research sync
 
-python scripts/clean_checkpoints.py
+research clean
 
-
-python scripts/rebuild_dashboard.py
-python examples/demo_full.py
-python -m pytest -p no:cacheprovider tests -v
+research rebuild
 ```
 
-## Keep the template clean
+## Development and distribution
 
-After installing dependencies, run these commands from the template root. Choose a parent directory outside the template.
+In the source checkout, add `--zip` to export a portable workspace without Git metadata, or `--full` for a legacy developer copy with scripts, tests and docs. The default creates an independent Git main branch with no remote or commits. The target must be new. Initialization chooses a free port in 5001–5100 without reserving it. Set distinct ports for concurrent projects.
 
 ```powershell
 python scripts/check_clean.py --json
-python scripts/init_project.py --name MVP-Test --path E:\code
-Set-Location E:\code\MVP-Test
-python scripts/doctor.py --json
+python scripts/init_project.py --name MyResearch --path .. --zip
+python examples/demo_evaluation.py
+python examples/demo_module_graph.py
+python examples/demo_full.py --offline-only
+python -m pytest -p no:cacheprovider tests -q
 ```
 
-The read-only template audit exits with 0 on success and 1 on findings. It checks Git changes, the ledger, model registry, experiment directories, local mappings, common weights and database files. It skips Python tool caches and does not scan file contents for secrets. Use `doctor.py` for research copies, which intentionally contain local mappings.
+A fresh project contains `AGENTS.md`, `README.md`, `requirements.txt`, `.gitignore`, `configs/`, `models/`, `data/` and `runs/`. Create `configs/env.local.yaml` from the example only when needed. The ledger, amendments, sync state and local MLflow storage live under `.research/`. The first approved record creates the leaderboard. The first relationship creates the graph. Legacy workspaces keep their original paths. Back up local state, runs and protocol files separately from Git.
 
-Initialization copies framework sources and selected template files from the Git working tree. It inherits tracking settings, sets the project name and local endpoint, creates empty dashboards, ledger and model registry, and generates a local environment mapping. The destination must be new. The independent Git repository starts on `main` without remotes or commits. Review files before committing. Clear any existing `EXP_MANAGER_ROOT` override or point it at the new project before training.
+Run `research doctor` in a project or its subdirectories. Select an explicit project with `research --workspace PATH doctor` when working elsewhere.
 
-The first available port in 5001–5100 is checked but not reserved. Use distinct values such as `--port 5012` for projects whose servers may be offline during setup. Initialization does not start MLflow, install models or create Conda environments.
-
-## Key Features
-
-- **Fixed Folder Contract**: Top-level directories are whitelisted in `configs/tracking.yaml` and enforced by `scripts/doctor.py`, stopping AI Agents from spawning ad-hoc `test2/` or `model_new/` directories.
-- **Multi-Model & Multi-Virtualenv Registry**: Register every model once in `configs/models.yaml` under `models/<model_id>/`; map machine-local virtual environment executables in gitignored `configs/env.local.yaml`; launch any model uniformly via `scripts/run_model.py`.
-- **Single Pure-Stdlib MLflow REST v2.0 Client**: Training environments need **no `mlflow` package installed or upgraded**, protecting PyTorch/CUDA stacks. Outages degrade gracefully to `pending_sync` with idempotent backfill.
-- **Append-Only Facts & Clean State Separation**: `experiments.jsonl` stores immutable run facts, `experiments_amendments.jsonl` stores research-level post-hoc notes only, and MLflow sync mappings live exclusively in `tracking/sync_state.json` (batch-written once per sync).
-- **Automated Leaderboard, Lineage & Safe Checkpoint Auditing**: Auto-generates `LEADERBOARD.md` and `EXPERIMENT_TREE.md` (Unicode tree + Mermaid DAG). Checkpoint cleanup defaults strictly to `dry-run` with path/symlink/extension guards.
-
-## Fixed Directory Structure
+## Source repository structure (full mode)
 
 ```text
 <project-root>/
