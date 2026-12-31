@@ -337,8 +337,9 @@ def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
                 obj = json.loads(stripped)
             except json.JSONDecodeError as exc:
                 raise ValueError(f"Malformed JSONL at {target}:{line_no}: {exc}") from exc
-            if isinstance(obj, dict):
-                records.append(obj)
+            if not isinstance(obj, dict):
+                raise ValueError(f"Expected a JSON object at {target}:{line_no}")
+            records.append(obj)
     return records
 
 

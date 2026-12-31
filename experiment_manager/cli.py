@@ -7,11 +7,15 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .commands import maintenance
 from .commands import clean_checkpoints, doctor, evaluation, rebuild_dashboard, run_model, start_mlflow, sync_mlflow
 from .query import run_query_cli
 from .utils import configure_utf8_console, discover_workspace
 
 COMMANDS = {
+    "version": maintenance.version,
+    "update": maintenance.update,
+    "agent-guide": maintenance.agent_guide,
     "doctor": doctor.main,
     "eval": evaluation.main,
     "run": run_model.main,

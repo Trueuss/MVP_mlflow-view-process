@@ -17,7 +17,7 @@ from pathlib import Path
 from experiment_manager.utils import configure_utf8_console, load_tracking_config, resolve_workspace_root
 from experiment_manager.workspace import load_models_registry, resolve_model_spec
 from experiment_manager.evaluation_protocol import Protocol, check_run, digest, read_yaml, require, required
-from experiment_manager.registry import ExperimentRegistry
+from experiment_manager.registry import ExperimentRegistry, resolve_parent
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -64,10 +64,13 @@ def main(argv: list[str] | None = None) -> int:
     if not args.model:
         parser.error("--model is required (or pass --list to inspect registered models).")
 
+    records = ExperimentRegistry(ws).load_records()
     spec = resolve_model_spec(args.model, workspace_root=ws, config=cfg)
 
     cmd = [spec["python_exe"]]
-    if compact:
+    # External projects can carry an older exp_logger.py. Use the launching
+    # engine for both admission and recording without installing it in training.
+    if compact or Path(__file__).resolve().parents[2] != ws:
         cmd.append(str(Path(__file__).with_name("training_entry.py")))
     cmd.append(str(spec["entrypoint"]))
     if args.config:
@@ -87,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
             live = Protocol(ws).admit(args.candidate)
             require(resolved_cfg is not None and not extra_args, "Use --config without CLI training overrides")
             run = read_yaml(resolved_cfg)
+            resolve_parent(records, run.get("parent_id"), candidate=args.candidate)
             require(run.get("model_id", args.model) == args.model, "Model ID mismatch")
             params = run["training"]
             metrics = live.spec["evaluation"]
@@ -94,12 +98,18 @@ def main(argv: list[str] | None = None) -> int:
                          "training_budget": f"epochs={live.spec['training']['fixed']['epochs']}",
                          "higher_is_better": metrics["higher_is_better"]}.items():
                 require(run.get("protocol", {}).get(k, v) == v, f"Protocol mismatch: {k}")
-            check_run(live, ExperimentRegistry(ws).load_records(), args.model, params, params["seed"],
+            check_run(live, records, args.model, params, params["seed"],
                       run.get("modules"), run["resources"], args.candidate)
             env["EXP_PROTOCOL_DIGEST"] = live.fingerprint
             env["EXP_PLAN_DIGEST"] = digest([params, run.get("modules"), run["resources"]])
         except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
             parser.error(f"Evaluation blocked: {exc}")
+    elif resolved_cfg and resolved_cfg.suffix.lower() in (".yaml", ".yml"):
+        # Legacy launchers also accept arbitrary non-YAML arguments.
+        try:
+            resolve_parent(records, read_yaml(resolved_cfg).get("parent_id"))
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{ws}{os.pathsep}{existing_pp}" if existing_pp else str(ws)
     env["EXP_MANAGER_ROOT"] = str(ws)

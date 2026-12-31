@@ -87,6 +87,20 @@ class CompactWorkspace(unittest.TestCase):
             return self.command(exe, *args, **kwargs)
 
         self.assertIn(__version__, cli("--version"))
+        local_rules = self.ws / "AGENTS.md"
+        local_rules.write_text("Local research constraints", encoding="utf-8")
+        version = json.loads(cli("version", "--json"))
+        self.assertEqual(version["created_with"], __version__)
+        self.assertEqual(version["inferred_fields"], [])
+        self.assertTrue(json.loads(cli("update", "--check", "--json"))["compatible"])
+        plan = json.loads(cli("update", "--dry-run", "--json"))["plan"]
+        self.assertEqual(plan["decision"], "reuse")
+        self.assertFalse(plan["install"] or plan["migrate"])
+        guidance = json.loads(cli("agent-guide", "--json"))
+        self.assertIn("research eval validate", guidance["guide"])
+        self.assertIn("update", guidance["commands"])
+        self.assertEqual(local_rules.read_text(), "Local research constraints")
+        self.assertEqual({p.name for p in self.ws.iterdir()}, TOP)
         self.assertIn(__version__, self.command(python, "-m", "experiment_manager", "--version"))
         self.assertIn("No project found", cli("doctor", "--json", cwd=self.parent, success=False))
         cli("doctor", "--json", EXP_MANAGER_ROOT=str(self.parent), success=False)
@@ -130,6 +144,26 @@ class CompactWorkspace(unittest.TestCase):
         # Only this disposable fixture uses synthetic predictions and approval.
         cli("eval", "freeze", "--approve", status["approval_digest"])
         self.assertEqual(len(ledger.read_text(encoding="utf-8").splitlines()), 1)
+        record = json.loads(ledger.read_text(encoding="utf-8"))
+        self.assertEqual(record["framework_version"], __version__)
+        self.assertEqual(record["evaluation_version"], 1)
+        entry = json.loads((configs / "protocols/state.json").read_text(encoding="utf-8"))["versions"][status["protocol_id"]]
+        self.assertIn("@evaluation_rules.py", entry["hashes"])
+        self.assertNotIn("@tracker.py", entry["hashes"])
+        engine = Path(self.command(python, "-c", "import experiment_manager as m; print(m.__file__)").strip()).parent
+        self.assertIn(self.parent, engine.parents)
+        tracker = engine / "tracker.py"
+        tracker.write_bytes(tracker.read_bytes() + b"\n# logging-only change\n")
+        frozen = json.loads(cli("update", "--check", "--json"))
+        self.assertFalse(frozen["legacy_fingerprint"])
+        self.assertEqual(frozen["protocol_id"], status["protocol_id"])
+        evaluator = engine / "evaluator.py"
+        original = evaluator.read_bytes()
+        evaluator.write_bytes(original + b"\n# changed evaluator\n")
+        blocked = json.loads(cli("update", "--dry-run", "--json", success=False))
+        self.assertEqual(blocked["plan"]["decision"], "blocked")
+        self.assertIn("evaluator changed", blocked["errors"][0])
+        evaluator.write_bytes(original)
         board = self.ws / "LEADERBOARD.md"
         graph = self.ws / "EXPERIMENT_GRAPH.md"
         self.assertTrue(board.exists())
@@ -137,9 +171,12 @@ class CompactWorkspace(unittest.TestCase):
         self.assertNotIn(graph.name, board.read_text(encoding="utf-8"))
         cfg = yaml.safe_load(candidate.read_text(encoding="utf-8"))
         cfg.update(modules=["A"], parent_id="exp_001", change="Add A")
+        cfg["retention"]["is_ablation"] = True
         trial = candidate.with_name("add_a.yaml")
         trial.write_text(yaml.safe_dump(cfg), encoding="utf-8")
         cli(*train, trial)
+        trial_record = json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertTrue(trial_record["is_ablation"] and trial_record["retain_checkpoint"])
         self.assertEqual(json.loads(cli("graph", "exp_001", "--json"))["best_id"], "exp_002")
         self.assertTrue(graph.is_file())
         self.assertIn(graph.name, board.read_text(encoding="utf-8"))

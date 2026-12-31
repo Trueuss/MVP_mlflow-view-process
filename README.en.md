@@ -1,4 +1,4 @@
-# AI Agent Research Experiment Manager (v0.4.0)
+# AI Agent Research Experiment Manager (v0.5.0)
 
 [Release notes and upgrade guidance](CHANGELOG.md#english)
 
@@ -7,6 +7,18 @@
 **Starting a research project?** Open the extracted workspace in your agent and ask it to read AGENTS.md, check the environment, register your model and reproduce the baseline. Review the report before approving formal training.
 
 This repository maintains the engine and template generator together. A fresh research project contains four root files and four working directories, plus Git metadata when initialized locally.
+
+**Existing projects** can be checked from a separate management environment running v0.5.0. Replace the sample path with your project directory. These commands inspect local files without installing packages, migrating state or editing project rules. On failure, stop writes except for the researcher-confirmed freeze recovery described below. Keep the old environment and project files intact.
+
+```powershell
+research --version
+research --workspace "E:\code\MyResearch" version --json
+research --workspace "E:\code\MyResearch" update --check --json
+research --workspace "E:\code\MyResearch" update --dry-run
+research --workspace "E:\code\MyResearch" agent-guide
+```
+
+The check covers the local layout, ledger format and active evaluation evidence. It does not query a remote release service or verify all artifacts. Use `research doctor` and `research eval status` before training.
 
 ## Quick start
 
@@ -24,6 +36,9 @@ In the new workspace, install the bundled engine into a separate management envi
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+research version --json
+research update --check --json
+research agent-guide
 research doctor --json
 research eval status
 ```
@@ -94,6 +109,7 @@ cfg = yaml.safe_load(Path(os.environ["EXP_CONFIG_PATH"]).read_text(encoding="utf
 with ExperimentTracker(
     project=cfg["project"], experiment=cfg["experiment"], protocol=cfg["protocol"],
     config=cfg["training"], resources=cfg["resources"], modules=cfg.get("modules"),
+    retention=cfg.get("retention"),
     parent_id=cfg.get("parent_id"), change=cfg["change"], hypothesis=cfg["hypothesis"],
 ) as tracker:
     for epoch in range(cfg["training"]["epochs"]):
@@ -103,6 +119,8 @@ with ExperimentTracker(
         tracker.log_predictions(y_val, pred_val, step=epoch)
     tracker.finish(checkpoint_path=ckpt_path)
 ```
+
+Set `retention.is_ablation` or `retention.is_formal_paper` to true for formal ablations or paper runs. Save the checkpoint in your training code and pass its path to `finish`. Declaring modules alone does not protect weights.
 
 ## Approve evaluation before formal training
 
@@ -119,6 +137,8 @@ research eval status
 $approval = Read-Host "approval_digest"
 research eval freeze --approve $approval
 ```
+
+If the check reports `recovery: retry_freeze`, pause training and review `research eval status`. Only after the researcher confirms the original approval digest, retry the same freeze command and repeat `research update --check`. For other failures, stop writes and inspect the original files.
 
 New projects enforce admission by default. Legacy workspaces opt in with init. Candidates stay outside the ledger until approval. Run one candidate per planned seed. Freeze requires the mean validation score to match the reference within absolute tolerance. Formal runs omit `--candidate`. Use `archive --reason "..."` to close a version or `invalidate --reason "..."` to exclude its results from local ranking. Initialize a fresh ID to change the protocol.
 

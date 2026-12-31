@@ -167,10 +167,19 @@ class TestWorkspaceAndModels(unittest.TestCase):
         self.assertEqual(spec["role"], "competitor")
         self.assertFalse(spec["modifiable"])
 
-        # Copy exp_logger.py & experiment_manager symlink? No — run_model.py runs with cwd=ws and PYTHONPATH=ws,
-        # so inject ROOT into PYTHONPATH explicitly for this isolated temp workspace test.
+        # Simulate an old full checkout. The external launcher must supply its own recorder.
+        (self.ws / "exp_logger.py").write_text("raise RuntimeError('wrong recorder')")
         env = dict(os.environ)
-        env["PYTHONPATH"] = str(ROOT)
+        env.pop("PYTHONPATH", None)
+        invalid = self.ws / "configs" / "missing_parent.yaml"
+        invalid.write_text("parent_id: exp_999")
+        preview = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "run_model.py"), "--workspace", str(self.ws),
+             "--model", "toy_model", "--config", str(invalid), "--dry-run"],
+            capture_output=True, env=env,
+        )
+        self.assertNotEqual(preview.returncode, 0)
+        self.assertIn(b"Parent experiment does not exist: exp_999", preview.stderr)
         proc = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "run_model.py"), "--workspace", str(self.ws), "--model", "toy_model"],
             capture_output=True,

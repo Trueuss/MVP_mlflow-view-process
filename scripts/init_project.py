@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 import yaml
 from experiment_manager import __version__
+from experiment_manager.versions import FORMATS
 from experiment_manager.tracker import rebuild_dashboards
 from experiment_manager.utils import configure_utf8_console
 from scripts.doctor import run_doctor
@@ -27,13 +28,14 @@ from scripts.doctor import run_doctor
 ENGINE = {
     "experiment_manager/" + name + ".py" for name in (
         "__init__", "__main__", "cli", "layout", "checkpoint_manager", "evaluation_protocol",
+        "versions", "evaluation_rules", "compatibility", "commands/maintenance",
         "evaluator", "leaderboard", "lineage", "mlflow_backend", "module_graph", "query",
         "registry", "tracker", "utils", "workspace", "commands/__init__", "commands/doctor",
         "commands/evaluation", "commands/run_model", "commands/training_entry",
         "commands/clean_checkpoints", "commands/rebuild_dashboard", "commands/start_mlflow",
         "commands/sync_mlflow",
     )
-}
+} | {"experiment_manager/agent_guide.md"}
 USER_FILES = {"docs/template/" + name for name in ("AGENTS.md", "README.md", "gitignore")}
 
 
@@ -83,6 +85,7 @@ def compact_template(dest: Path, name: str, port: int) -> None:
     evaluation.write_text(evaluation.read_text(encoding="utf-8").replace("scripts/evaluation.py", "research eval"),
                           encoding="utf-8")
     cfg = {
+        **FORMATS, "created_with": __version__,
         "project": {"name": name},
         "workspace": {"layout": "compact", "model_registry_mode": "strict"},
         "evaluation_required": True,
@@ -123,6 +126,8 @@ def copy_template(dest: Path) -> None:
         "experiment_manager/evaluation_protocol.py", "experiment_manager/evaluator.py",
         "scripts/evaluation.py", "configs/evaluation.example.yaml",
         "examples/demo_evaluation.py", "docs/evaluation.md",
+        "docs/compatibility.md", "tests/test_compatibility.py", "tests/generate_history.py",
+        "tests/fixtures/workspace_v0_3.json", "tests/fixtures/workspace_v0_4.json",
         "configs/env.local.yaml.example", "configs/experiments/example_experiment.yaml",
         "models/README.md", "data/README.md", "data/splits/.gitkeep",
         "runs/.gitkeep", "mlflow_storage/.gitkeep",
@@ -140,6 +145,7 @@ def full_template(dest: Path, name: str, port: int) -> None:
     if not isinstance(cfg, dict) or not all(isinstance(cfg.get(k), dict) for k in ("project", "mlflow")):
         raise ValueError("Invalid template tracking configuration")
     cfg["project"]["name"] = name
+    cfg.update(FORMATS, created_with=__version__)
     cfg["mlflow"].update(host="127.0.0.1", port=port, tracking_uri=f"http://127.0.0.1:{port}")
     copy_template(dest)
     configs = dest / "configs"

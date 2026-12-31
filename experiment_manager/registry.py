@@ -6,13 +6,14 @@ import copy
 import json
 import math
 import statistics
-from decimal import Decimal
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .module_graph import module_fields
 from .evaluation_protocol import Protocol, check_run, context, digest, require, required
 from .layout import Layout
+from .evaluation_rules import improves
+from .versions import EVALUATION_VERSION, FORMATS, FRAMEWORK_VERSION, check_formats, check_version
 from .utils import (
     append_jsonl,
     atomic_write_json,
@@ -32,8 +33,18 @@ from .utils import (
 VALID_STATUSES = frozenset({"running", "completed", "failed", "interrupted", "invalid"})
 VALID_VERDICTS = frozenset({"baseline", "keep", "discard"})
 IMMUTABLE_AMENDMENT_KEYS = frozenset({"exp_id", "run_uid", "timestamp", "project_id",
+                                      "framework_version", "schema_version", "workspace_version", "evaluation_version",
                                       "modules", "parameter_count", "parameter_range", "protocol_digest",
                                       "verified_baseline", "trial_digest", "resources", "evaluation_context"})
+
+
+def resolve_parent(records, parent_id, *, candidate=False, validate=True):
+    if parent_id is None or parent_id == "":
+        return None
+    require(not candidate, "Candidates cannot have a parent")
+    parent = next((row for row in records if row["exp_id"] == parent_id), None)
+    require(parent is not None or not validate, f"Parent experiment does not exist: {parent_id}")
+    return parent
 
 
 def build_comparability_profile(
@@ -169,23 +180,43 @@ class ExperimentRegistry:
 
     def load_raw_records(self) -> list[dict[str, Any]]:
         """Load immutable raw experiment records from experiments.jsonl."""
-        return read_jsonl(self.ledger_file)
+        rows = read_jsonl(self.ledger_file)
+        ids, uids = set(), set()
+        for row in rows:
+            check_formats(row)
+            check_version(row, "evaluation_version", EVALUATION_VERSION)
+            eid, uid = row.get("exp_id"), row.get("run_uid")
+            require(isinstance(eid, str) and parse_exp_id(eid) > 0 and isinstance(uid, str) and uid,
+                    "Ledger record missing a valid exp_id or run_uid")
+            require(eid not in ids and uid not in uids, f"Duplicate ledger identity at {eid}")
+            require(isinstance(row.get("status"), str) and row["status"] in VALID_STATUSES
+                    and isinstance(row.get("metrics"), dict),
+                    f"Invalid status or metrics at {eid}")
+            if row["status"] == "completed":
+                metric = row.get("primary_metric")
+                require(isinstance(metric, str) and is_finite_number(row["metrics"].get(metric)),
+                        f"Missing or invalid completed primary metric at {eid}")
+            ids.add(eid)
+            uids.add(uid)
+        return rows
 
     def load_amendments(self) -> list[dict[str, Any]]:
         """Load append-only post-hoc amendment records."""
-        return read_jsonl(self.amendments_file)
+        rows = read_jsonl(self.amendments_file)
+        for row in rows:
+            check_formats(row)
+            require(isinstance(row.get("target_exp_id"), str) and isinstance(row.get("updates"), dict),
+                    "Invalid amendment record")
+        return rows
 
     def load_sync_state(self) -> dict[str, dict[str, Any]]:
         """Load sync_state.json mapping run_uid -> MLflow sync metadata."""
         if not self.sync_state_file.is_file():
             return {}
-        try:
-            data = json.loads(self.sync_state_file.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return {str(k): dict(v) for k, v in data.items() if isinstance(v, dict)}
-        except (OSError, json.JSONDecodeError):
-            pass
-        return {}
+        data = json.loads(self.sync_state_file.read_text(encoding="utf-8"))
+        require(isinstance(data, dict) and all(isinstance(v, dict) for v in data.values()),
+                "Invalid MLflow sync state. Restore it before writing.")
+        return data
 
     def update_sync_state(self, run_uid: str, state_patch: Mapping[str, Any]) -> dict[str, Any]:
         """Atomically merge sync state for a single run_uid."""
@@ -199,6 +230,7 @@ class ExperimentRegistry:
         if not patches:
             return {}
         with workspace_lock(self.workspace_root):
+            self.load_records(merge_sync_state=False)
             state = self.load_sync_state()
             ts = now_iso()
             updated: dict[str, dict[str, Any]] = {}
@@ -221,17 +253,13 @@ class ExperimentRegistry:
     ) -> list[dict[str, Any]]:
         """Load records with optional non-destructive amendments and sync state overlay."""
         records = [copy.deepcopy(r) for r in self.load_raw_records()]
-        if not records:
-            return []
-
         if apply_amendments:
             amendments = self.load_amendments()
             by_exp = {r.get("exp_id"): r for r in records if r.get("exp_id")}
             for amend in amendments:
                 target_id = amend.get("target_exp_id")
                 target = by_exp.get(target_id)
-                if target is None:
-                    continue
+                require(target is not None, f"Missing amendment target: {target_id}")
                 updates = amend.get("updates") or {}
                 if isinstance(updates, Mapping):
                     for key, value in updates.items():
@@ -250,7 +278,16 @@ class ExperimentRegistry:
             versions = Protocol(self.workspace_root).state["versions"]
             for r in records:
                 version = versions.get(r.get("protocol_id"))
-                if version and version.get("digest") == r.get("protocol_digest") and r.get("protocol_digest"):
+                if r.get("protocol_digest"):
+                    require(version and version.get("digest") == r["protocol_digest"],
+                            f"Missing or mismatched protocol state for {r['exp_id']}")
+                    if r.get("verified_baseline") and not r.get("is_multiseed_summary"):
+                        evidence = version.get("candidates", {}).get(str(r.get("seed")), {})
+                        require(evidence.get("run_uid") == r["run_uid"]
+                                and evidence.get("score") == r["metrics"].get(r["primary_metric"])
+                                and evidence.get("trial") == r.get("trial_digest")
+                                and evidence.get("group") == r.get("evaluation_context"),
+                                f"Baseline differs from approved evidence for {r['exp_id']}")
                     r["protocol_status"] = version["status"]
                     if version["status"] == "invalidated" and r["status"] == "completed":
                         r.update(status="invalid", error_type="ProtocolInvalidated",
@@ -308,6 +345,7 @@ class ExperimentRegistry:
 
         with workspace_lock(self.workspace_root):
             records = self.load_records(apply_amendments=True, merge_sync_state=False)
+            state = self.load_sync_state()
 
             for existing in records:
                 if existing.get("run_uid") == run_uid:
@@ -317,7 +355,7 @@ class ExperimentRegistry:
             managed = required(self.workspace_root) or _evaluation is not None
             verified = False
             if managed:
-                live = Protocol(self.workspace_root).admit(False)
+                live = Protocol(self.workspace_root).admit(False, allow_pending=is_baseline)
                 require(payload.get("protocol_digest") == live.fingerprint, "Unverified protocol or changed during training")
                 if payload.get("is_multiseed_summary"):
                     require(_evaluation is not None and not is_baseline, "Use the multi-seed aggregator")
@@ -337,11 +375,7 @@ class ExperimentRegistry:
                 require(not payload.get("protocol_digest"), "Missing protocol state")
 
             parent_id = payload.get("parent_id") or None
-            parent_record: dict[str, Any] | None = None
-            if parent_id:
-                parent_record = next((r for r in records if r.get("exp_id") == parent_id), None)
-                if parent_record is None and validate_parent:
-                    raise ValueError(f"Parent experiment does not exist: {parent_id}")
+            parent_record = resolve_parent(records, parent_id, validate=validate_parent)
 
             status = str(payload.get("status") or "completed").lower()
             if status not in VALID_STATUSES:
@@ -411,9 +445,7 @@ class ExperimentRegistry:
                     base_score = float(base_rec["metrics"][primary_metric])
                     prev_scores = [float(r["metrics"][primary_metric]) for r in round_records]
                     best_prev = max(prev_scores) if higher_is_better else min(prev_scores)
-                    # Compare decimal scores without binary subtraction noise at the threshold.
-                    delta = Decimal(str(score)) - Decimal(str(best_prev))
-                    improved = (delta if higher_is_better else -delta) > Decimal(str(min_delta))
+                    improved = improves(score, best_prev, higher_is_better, min_delta)
                     verdict = "keep" if improved else "discard"
                     delta_baseline = round(score - base_score, 10)
 
@@ -448,6 +480,8 @@ class ExperimentRegistry:
 
             project = str(payload.get("project") or comparability["project_id"])
             record: dict[str, Any] = {
+                **FORMATS,
+                "framework_version": FRAMEWORK_VERSION,
                 **graph_fields,
                 "exp_id": exp_id,
                 "run_uid": run_uid,
@@ -525,13 +559,13 @@ class ExperimentRegistry:
 
             if managed:
                 record.update(verified_baseline=verified, protocol_digest=live.fingerprint,
+                              evaluation_version=EVALUATION_VERSION,
                               trial_digest=payload.get("trial_digest"), resources=payload.get("resources", {}),
                               evaluation_context=payload.get("evaluation_context"))
             append_jsonl(self.ledger_file, record)
 
             # Mirror initial sync state cleanly without blocking ledger append.
             if sync_status or mlflow_run_id:
-                state = self.load_sync_state()
                 state[run_uid] = {
                     "exp_id": exp_id,
                     "mlflow_run_id": mlflow_run_id,
@@ -561,7 +595,7 @@ class ExperimentRegistry:
             raise ValueError("Amendment contains no mutable fields.")
 
         with workspace_lock(self.workspace_root):
-            records = self.load_raw_records()
+            records = self.load_records()
             target = next((r for r in records if r.get("exp_id") == target_exp_id), None)
             if target is None:
                 raise ValueError(f"Experiment not found for amendment: {target_exp_id}")
@@ -572,6 +606,7 @@ class ExperimentRegistry:
                         "A frozen result can only be marked invalid")
 
             amendment = {
+                **FORMATS, "framework_version": FRAMEWORK_VERSION,
                 "amendment_id": f"amend_{generate_run_uid()}",
                 "target_exp_id": target_exp_id,
                 "timestamp": now_iso(),

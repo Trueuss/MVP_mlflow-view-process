@@ -30,7 +30,7 @@ from .workspace import (
     resolve_model_spec,
 )
 
-__version__ = "0.4.0"
+from .versions import FRAMEWORK_VERSION as __version__
 
 __all__ = [
     "__version__",

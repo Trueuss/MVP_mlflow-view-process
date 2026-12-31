@@ -1,14 +1,18 @@
-# AGENTS.md — 开发仓库与完整工作区规范（v0.4.0）
+# AGENTS.md — 开发仓库与完整工作区规范（v0.5.0）
 
 本文件约束在本工作区中操作的所有 AI Agent 与自动化流程。任何模型修改、训练、消融或分析任务均须严格遵守。
 
 ## 工作区选择
+
+接续旧课题前，使用独立管理环境的新版 `research --workspace <目录> update --check --json` 做只读检查。通过后用 `research --workspace <目录> agent-guide` 读取引擎规范。务必保留课题自己的 AGENTS.md。兼容性检查失败时，除下述经确认的冻结恢复外停止写入，禁止自动安装、迁移或修改历史协议。详见[兼容性指南](docs/compatibility.md)。
 
 先确认当前目录和 `EXP_MANAGER_ROOT` 指向预期项目。开发母版用 `python scripts/check_clean.py --json` 检查，保持空账本。仅在科研工作区中登记模型、创建本机环境映射、初始化协议和训练。测试与演示使用临时项目，结束后核对端口、进程与临时文件。
 
 1. 新课题默认使用 `python scripts/init_project.py --name MyResearch --path ..` 生成精简项目。也可加 `--zip` 分发。进入生成的目录后按该目录的 [AGENTS.md 模板](docs/template/AGENTS.md) 和 [快速上手](docs/quickstart.md) 操作，在独立管理环境安装随附的 wheel，运行 `research doctor --json` 和 `research eval status`。不要在精简项目中寻找开发脚本或复制框架源码。
 2. 精简项目仅保留四个业务目录。运行数据由框架按需存放在 `.research/` 和 `runs/`，看板与 `EXPERIMENT_GRAPH.md` 按需生成。迁移请保留本地状态与评测协议，不要手工切换布局或创建第二份账本。
 3. 已有项目直接进入其目录。下文的脚本、旧账本路径和目录清单适用于开发仓库与 `--full` 生成的完整兼容副本。开发仓库只能用隔离测试和演示验证功能。
+
+仅当 `research update --check --json` 明确返回 `recovery: retry_freeze` 时，暂停训练，用 `research eval status` 核对原报告和摘要。研究者确认原审批后，才可重试 `research eval freeze --approve <原摘要>`，随后重新检查兼容性和协议状态。禁止自动批准。其他错误停止写入，保留原件并核查备份。
 
 ## 一、固定文件夹系统（严禁越界新建目录）
 

@@ -48,6 +48,8 @@ def _next_step(report: dict[str, Any]) -> str:
     status = report["evaluation"]["status"]
     if status.startswith("blocked"):
         return "Inspect research eval status and restore the approved configuration before training."
+    if status == "freeze_pending":
+        return "Pause training. Run research update --check and review the original approval with the researcher."
     if not report["structure"]["registered_models"]:
         return "Register a model under models/ in configs/models.yaml, then run research run --list."
     return {

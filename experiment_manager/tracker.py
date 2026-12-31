@@ -13,11 +13,12 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .leaderboard import write_leaderboard
+from .evaluation_rules import select_step
 from .evaluation_protocol import Protocol, check_run, context, digest, require, required
 from .lineage import write_experiment_tree
 from .mlflow_backend import MLflowBackend
 from .module_graph import module_fields
-from .registry import ExperimentRegistry
+from .registry import ExperimentRegistry, resolve_parent
 from .workspace import validate_model_registration
 from .utils import (
     append_jsonl,
@@ -270,10 +271,12 @@ class ExperimentTracker:
     def start(self) -> "ExperimentTracker":
         if self._started:
             return self
+        records = self.registry.load_records()
+        resolve_parent(records, self.parent_id, candidate=self.candidate)
         if self.evaluation:
             live = Protocol(self.workspace_root).admit(self.candidate)
             require(live.fingerprint == self.evaluation.fingerprint, "Protocol changed before start")
-            trial = check_run(live, self.registry.load_records(), self.model_name, self.user_config,
+            trial = check_run(live, records, self.model_name, self.user_config,
                               self.seed, self.graph_fields.get("modules"), self.resources, self.candidate)
             self.eval_fields = {"protocol_digest": live.fingerprint, "trial_digest": trial,
                                 "resources": self.resources, "evaluation_context": context(vars(self))}
@@ -439,11 +442,8 @@ class ExperimentTracker:
         self._last_step_metrics.update(valid)
         if self.primary_metric in valid:
             val = valid[self.primary_metric]
-            is_better = (
-                self._best_metric_val is None
-                or (val > self._best_metric_val if self.higher_is_better else val < self._best_metric_val)
-            )
-            if is_better or (self.evaluation and self.evaluation.spec["evaluation"]["selection"] == "last"):
+            selection = self.evaluation.spec["evaluation"]["selection"] if self.evaluation else "best"
+            if select_step(val, self._best_metric_val, self.higher_is_better, selection):
                 self._best_metric_val = val
                 self._best_epoch = effective_step
                 self._best_step_metrics = dict(valid)

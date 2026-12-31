@@ -57,7 +57,13 @@ $approval = Read-Host "approval_digest"
 research eval freeze --approve $approval
 ```
 
-冻结时复查摘要和候选文件。按原 run_uid 将获批的候选登记为 verified_baseline，每个种子一个基线，等待常规 MLflow 补传。中断后可重复同一命令恢复，已入账的运行不会重复。复制工作区时请保留协议状态和运行记录。
+冻结时复查摘要和候选文件。按原 run_uid 将获批的候选登记为 verified_baseline，每个种子一个基线，等待常规 MLflow 补传。复制工作区时请保留协议状态和运行记录。
+
+### 冻结中断恢复
+
+从 v0.5.0 起，审批写入后到全部基线登记、看板重建完成前，状态报告显示 `freeze_pending`。检查会列出尚未登记的种子，已登记的运行按 run_uid 去重。即使缺失种子列表为空，也可能尚未完成收尾。
+
+仅当 `research update --check --json` 明确返回 `recovery: retry_freeze` 时，暂停训练，用 `research eval status` 核对原报告和摘要。研究者确认原审批后，才可重试 `research eval freeze --approve <原摘要>`，随后重新检查兼容性和协议状态。禁止自动批准。其他错误停止写入，保留原件并核查备份。没有中断标记的旧项目若缺失基线，不能据此认定为冻结中断。
 
 ## 4. 正式训练
 
@@ -82,6 +88,10 @@ research eval invalidate --reason "评估口径存在错误"
 research eval init --id protocol_v2
 ```
 
-状态和冻结快照位于 `configs/protocols/state.json`。归档后历史可查，作废后该协议的已完成实验在本地视图标为 invalid，退出排名，原始账本和远端历史保留。协议 ID 不能复用。冻结校验覆盖解析后的 YAML、内置评分与记录代码、自定义评分文件及 locked_files 指定的项目内文件。不要锁定需要修改的模型变体。框架升级若触发校验失败，应恢复原版本或新建协议。
+状态和冻结快照位于 `configs/protocols/state.json`。归档后历史可查，作废后该协议的已完成实验在本地视图标为 invalid，退出排名，原始账本和远端历史保留。协议 ID 不能复用。
+
+v0.5.0 新协议校验解析后的 YAML、评测实现版本、内置评分器和评测规则、自定义评分文件以及 locked_files 指定的文件。正式准入还会核对审批摘要、快照和候选证据。保留候选运行目录。不要锁定需要修改的模型变体。普通日志代码变更不再改变新协议摘要。
+
+旧协议只有在已知发布版指纹与当前已审核评测实现匹配时才沿用旧摘要。未知实现或证据变化会阻止检查通过。保留原件，核实旧环境和备份，必要时另建协议。详见[兼容性指南](compatibility.md)。
 
 `research doctor` 的 ok 表示工作区结构正常，评测状态单独看 evaluation。新模板默认要求冻结。未配置 evaluation_required 且没有协议目录的历史项目仍可使用旧接口，运行 init 后启用准入。冻结用于检测变化及记录研究者确认，不能验证操作者身份、实际硬件、外部脚本内部行为或传入的预测是否来自指定验证集。

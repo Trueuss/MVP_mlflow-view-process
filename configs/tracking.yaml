@@ -1,4 +1,6 @@
 evaluation_required: true
+workspace_version: 1
+schema_version: 1
 
 project:
   name: "MyResearch"

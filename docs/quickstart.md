@@ -1,5 +1,7 @@
 # 从精简工作区开始
 
+已有实验时先读[旧项目兼容性指南](compatibility.md)。使用独立环境检查原目录，保留原有依赖和本地状态。
+
 ## 1. 获取项目
 
 拿到精简模板 ZIP 时，解压后进入含有 `AGENTS.md`、`configs/` 的目录。可以直接让 Agent 阅读规范，检查环境并协助接入模型。模板不含 Git 历史，需要记录代码版本时执行 `git init -b main`，审查文件后提交。
@@ -22,11 +24,16 @@ Set-Location ../MyResearch
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+research version --json
+research update --check --json
+research agent-guide
 research doctor --json
 research eval status
 ```
 
 框架 wheel 已随模板提供。缺少 PyYAML 时需要从包源安装。若无法激活，直接使用 `.\.venv\Scripts\python.exe` 和 `.\.venv\Scripts\research.exe`。Linux/macOS 的相应可执行文件位于 `.venv/bin/`。也可以运行 `python -m experiment_manager doctor`。
+
+仅当 `research update --check --json` 明确返回 `recovery: retry_freeze` 时，暂停训练，用 `research eval status` 核对原报告和摘要。研究者确认原审批后，才可重试 `research eval freeze --approve <原摘要>`，随后重新检查兼容性和协议状态。禁止自动批准。其他错误停止写入，保留原件并核查备份。
 
 ## 3. 接入模型和验收基线
 

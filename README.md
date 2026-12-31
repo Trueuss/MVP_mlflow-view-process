@@ -1,6 +1,6 @@
-# AI Agent 科研实验管理系统（v0.4.0）
+# AI Agent 科研实验管理系统（v0.5.0）
 
-[版本说明与升级注意事项](CHANGELOG.md)
+[版本说明](CHANGELOG.md) | [已有项目兼容性检查](docs/compatibility.md)
 
 [English Documentation (README.en.md)](README.en.md) | [架构说明](docs/architecture.md) | [快速上手](docs/quickstart.md) | [评估协议](docs/experiment_protocol.md) | [Agent 工作流](docs/agent_workflow.md)
 
@@ -9,6 +9,15 @@
 > 请阅读 AGENTS.md，检查环境，帮我接入模型和复现候选基线。提交评测报告，等我审核后再开展正式实验。
 
 这个仓库同时维护框架和模板生成器。精简项目只保留四个文件与四个业务目录，另有本地 Git 元数据。查看[用户说明](docs/template/README.md)和[科研规范](docs/template/AGENTS.md)。
+
+**已有实验的项目**可以先用独立管理环境中的 v0.5.0 检查旧目录。将路径换成实际课题目录。以下命令只读，不安装、迁移或改写项目。检查失败时暂停写入并核对报告。
+
+```powershell
+research --version
+research --workspace "E:\code\MyResearch" update --check --json
+research --workspace "E:\code\MyResearch" update --dry-run
+research --workspace "E:\code\MyResearch" agent-guide
+```
 
 ## 快速上手
 
@@ -26,6 +35,9 @@ Set-Location ../MyResearch
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+research version --json
+research update --check --json
+research agent-guide
 research doctor --json
 research eval status
 ```
@@ -98,6 +110,7 @@ cfg = yaml.safe_load(Path(os.environ["EXP_CONFIG_PATH"]).read_text(encoding="utf
 with ExperimentTracker(
     project=cfg["project"], experiment=cfg["experiment"], protocol=cfg["protocol"],
     config=cfg["training"], resources=cfg["resources"], modules=cfg.get("modules"),
+    retention=cfg.get("retention"),
     parent_id=cfg.get("parent_id"), change=cfg["change"], hypothesis=cfg["hypothesis"],
 ) as tracker:
     for epoch in range(cfg["training"]["epochs"]):
@@ -107,6 +120,8 @@ with ExperimentTracker(
         tracker.log_predictions(y_val, pred_val, step=epoch)
     tracker.finish(checkpoint_path=ckpt_path)
 ```
+
+正式消融在实验 YAML 中设置 `retention.is_ablation: true`，论文实验设置 `retention.is_formal_paper: true`。训练代码保存权重后，将实际路径交给 `finish`。仅声明模块不会自动保护权重。
 
 主指标由统一评估器计算。已完成的实验通过 `log_experiment(..., validation_predictions=[(step, y_val, pred_val)], ...)` 重新评分。
 
@@ -125,6 +140,8 @@ research eval status
 $approval = Read-Host "approval_digest"
 research eval freeze --approve $approval
 ```
+
+若检查返回 `recovery: retry_freeze`，暂停训练，按[冻结恢复步骤](docs/evaluation.md)核对原审批并补齐登记。其他错误停止写入。
 
 新项目默认启用准入检查。候选不计入正式账本，冻结后才登记为可信 Baseline。后续正式训练省略 `--candidate`。旧项目运行 init 即可启用。
 

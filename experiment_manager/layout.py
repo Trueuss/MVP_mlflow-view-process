@@ -2,12 +2,14 @@
 from pathlib import Path
 
 from .utils import load_tracking_config
+from .versions import check_formats
 
 
 class Layout:
     def __init__(self, root: Path):
         self.root = root
         cfg = load_tracking_config(root)
+        check_formats(cfg)
         mode = cfg["workspace"].get("layout", "legacy")
         if mode not in ("compact", "legacy"):
             raise ValueError(f"Unknown workspace layout: {mode}")

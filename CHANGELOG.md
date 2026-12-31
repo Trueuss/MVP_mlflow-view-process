@@ -1,5 +1,16 @@
 # 版本记录
 
+## v0.5.0 · 2026-12-31
+
+- 分别记录引擎、工作区、账本格式和评测实现版本。旧项目按原有布局续记，不回填历史行。
+- 增加 `research version`、`research update --check`、`research update --dry-run` 和 `research agent-guide`。本版只提供离线检查与预览，未实现自动安装、迁移或回滚。参见[旧项目检查步骤](docs/compatibility.md)。
+- 新协议单独校验评分器和评测规则。对 v0.3.0 和 v0.4.0 的已知历史指纹保留原摘要与分组，并使用两版合成工作区回归测试。
+- 父实验在预检和训练启动前校验。冻结中断时提供经人工确认的恢复路径。中英文接入示例传递权重保留配置。
+
+### English
+
+Version 0.5.0 separates engine, workspace, record and evaluation versions. The new commands inspect local compatibility, preview reuse and provide agent guidance. Known evaluation fingerprints from v0.3.0 and v0.4.0 retain their approved identities. Parent IDs are checked before launch. Interrupted freezes require confirmation of the original approval before retrying. The training examples now pass checkpoint retention settings. No automatic installation, migration or rollback is included.
+
 ## v0.4.0 · 2026-12-30
 
 - 单仓库生成精简科研项目，默认创建独立 Git 工作区。`--zip` 打包供分发，`--full` 保留完整开发副本。
@@ -7,7 +18,7 @@
 - 精简项目按需生成本地账本、同步状态、看板和实验图。原布局继续按旧路径读写，不自动迁移旧项目。详见[路径对照](docs/architecture.md)。
 - 生成模板时需要 pip、PyYAML、setuptools 和 wheel。使用模板时管理环境安装随附的依赖清单，训练环境需提供 PyYAML。
 
-### English
+### English v0.4.0
 
 Version 0.4.0 creates a compact workspace by default with a pinned wheel and a unified `research` CLI. Use `--zip` for distribution or `--full` for the developer layout. Local state and dashboards appear on demand. Existing workspaces retain their original paths. Do not switch the layout flag on an existing ledger. Back up `.research/`, `runs/` and protocol state separately from Git.
 

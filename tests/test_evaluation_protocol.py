@@ -1,11 +1,13 @@
 """Evaluation lifecycle, admission, reproducibility and isolation."""
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import yaml
@@ -15,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from examples.demo_evaluation import demo
 from experiment_manager.evaluator import evaluate
+from experiment_manager.compatibility import inspect_workspace
 from experiment_manager.query import ExperimentQuery
 from experiment_manager.registry import ExperimentRegistry
 from exp_logger import ExperimentTracker, log_experiment
@@ -59,6 +62,96 @@ class ProtocolTests(unittest.TestCase):
     def approve(self):
         token = execute(self.ws, "status")["approval_digest"]
         return execute(self.ws, "freeze", approve=token)
+
+    def test_parent_checked_before_launch_and_run_creation(self):
+        self.validate()
+        self.run_score(True)
+        self.approve()
+        before = self.reg.ledger_file.read_bytes()
+        cfg = self.ws / "bad.yaml"
+        cfg.write_text(yaml.safe_dump({"training": {**self.args["config"], "seed": 42},
+                                       "resources": self.args["resources"], "modules": ["A"],
+                                       "parent_id": "exp_999"}))
+        for extra in (["--dry-run", "--json"], []):
+            proc = subprocess.run([sys.executable, "-B", ROOT / "scripts/run_model.py", "--workspace", self.ws,
+                                   "--model", "my_model", "--config", cfg, *extra], capture_output=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(b"Parent experiment does not exist: exp_999", proc.stderr)
+            self.assertNotIn(b"model must not start", proc.stderr)
+        tracker = ExperimentTracker(**self.args, parent_id="exp_999")
+        with self.assertRaisesRegex(ValueError, "Parent experiment"):
+            tracker.start()
+        self.assertFalse(tracker.run_dir.exists())
+        self.assertEqual(self.reg.ledger_file.read_bytes(), before)
+
+    def test_partial_freeze_retries_only_with_original_approval(self):
+        self.plan["statistics"].update(seeds=[42, 43], min_runs=2)
+        self.validate()
+        self.run_score(True)
+        self.run_score(True, seed=43)
+        token = execute(self.ws, "status")["approval_digest"]
+        commit = ExperimentRegistry.commit_record
+
+        def interrupt(reg, payload, **kwargs):
+            if payload["seed"] == 43:
+                raise OSError("simulated interruption")
+            return commit(reg, payload, **kwargs)
+
+        with patch.object(ExperimentRegistry, "commit_record", interrupt), self.assertRaises(OSError):
+            execute(self.ws, "freeze", approve=token)
+        first = self.reg.ledger_file.read_bytes()
+        self.assertEqual(len(first.splitlines()), 1)
+        report = inspect_workspace(self.ws)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["recovery"], "retry_freeze")
+        self.assertEqual(report["missing_baseline_seeds"], ["43"])
+        self.assertEqual(execute(self.ws, "status")["status"], "freeze_pending")
+        with self.assertRaises(ValueError):
+            self.run_score()
+        with self.assertRaises(ValueError):
+            execute(self.ws, "freeze", approve="wrong")
+        self.assertEqual(self.reg.ledger_file.read_bytes(), first)
+        for _ in range(2):
+            self.assertEqual(execute(self.ws, "freeze", approve=token)["baseline_ids"], ["exp_001", "exp_002"])
+        self.assertTrue(self.reg.ledger_file.read_bytes().startswith(first))
+        self.assertEqual(len(self.reg.load_records()), 2)
+        self.assertTrue(inspect_workspace(self.ws)["ok"])
+
+    def test_freeze_before_first_row_requires_intact_evidence(self):
+        self.validate()
+        candidate = self.run_score(True)
+        with patch.object(ExperimentRegistry, "commit_record", side_effect=OSError), self.assertRaises(OSError):
+            self.approve()
+        for args in (["update", "--check"], ["update", "--dry-run"], ["agent-guide"]):
+            proc = subprocess.run([sys.executable, "-B", "-m", "experiment_manager", "--workspace", self.ws,
+                                   *args, "--json"], cwd=ROOT, capture_output=True)
+            self.assertEqual(proc.returncode, 1)
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["recovery"], "retry_freeze")
+            if "agent-guide" in args:
+                self.assertIn("research eval freeze", report["next_step"])
+            if "--dry-run" in args:
+                self.assertEqual(report["plan"]["decision"], "retry_freeze")
+        self.assertEqual(self.reg.load_records(), [])
+        (self.ws / candidate["result_path"]).write_text("{}")
+        report = inspect_workspace(self.ws)
+        self.assertFalse(report["ok"])
+        self.assertNotIn("recovery", report)
+        with self.assertRaisesRegex(ValueError, "evidence"):
+            self.approve()
+
+    def test_lost_completed_baseline_is_not_interrupted_freeze(self):
+        self.validate()
+        self.run_score(True)
+        self.approve()
+        self.reg.ledger_file.write_bytes(b"")
+        self.reg.sync_state_file.write_text("{}")
+        report = inspect_workspace(self.ws)
+        self.assertFalse(report["ok"])
+        self.assertNotIn("recovery", report)
+        with self.assertRaisesRegex(ValueError, "Missing verified baseline"):
+            self.approve()
+        self.assertEqual(self.reg.ledger_file.read_bytes(), b"")
 
     def test_cli_workflow_in_new_project(self):
         report = demo()

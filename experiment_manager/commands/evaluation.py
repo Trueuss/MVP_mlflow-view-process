@@ -13,6 +13,8 @@ from experiment_manager.utils import atomic_write_json, configure_utf8_console, 
 def execute(root, action, *, name="protocol_v1", approve=None, reason=""):
     if action == "status":
         return Protocol(root).report()
+    registry = ExperimentRegistry(root)
+    registry.load_records()
     with workspace_lock(root):
         protocol = Protocol(root)
         if action == "init":
@@ -21,14 +23,16 @@ def execute(root, action, *, name="protocol_v1", approve=None, reason=""):
             return protocol.validate()
         if action in ("archive", "invalidate"):
             report = protocol.retire("archived" if action == "archive" else "invalidated", reason)
-            if ExperimentRegistry(root).load_raw_records():
+            if registry.load_raw_records():
                 rebuild_dashboards(root)
             return report
         require(action == "freeze", "Unknown evaluation command")
+        if protocol.entry.get("status") == "frozen":
+            protocol.load()
+            protocol.check_registration(registry.load_records(), registry.load_sync_state())
         candidates = protocol.approve(approve)
 
     # Commit each approved run via the ordinary idempotent ledger path.
-    registry = ExperimentRegistry(root)
     ids = []
     for payload in candidates:
         row, _ = registry.commit_record(payload, is_baseline=True)
@@ -36,6 +40,16 @@ def execute(root, action, *, name="protocol_v1", approve=None, reason=""):
         atomic_write_json(root / row["run_dir"] / "result.json", row)
         ids.append(row["exp_id"])
     rebuild_dashboards(root)
+    if protocol.entry.get("freeze_pending"):
+        with workspace_lock(root):
+            live = Protocol(root)
+            require(live.id == protocol.id and live.entry.get("approval") == approve,
+                    "Protocol changed during baseline registration")
+            live.admit(False, allow_pending=True)
+            require(not live.check_registration(registry.load_records(), registry.load_sync_state()),
+                    "Incomplete baseline registration")
+            if live.entry.pop("freeze_pending", None):
+                atomic_write_json(live.path, live.state)
     return {"protocol_id": protocol.id, "status": "frozen", "baseline_ids": ids,
             "digest": protocol.fingerprint}
 
