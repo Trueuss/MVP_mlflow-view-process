@@ -4,7 +4,18 @@
 
 [中文文档 (README.md)](README.md) | [Architecture](docs/architecture.md) | [Quickstart](docs/quickstart.md) | [Protocol](docs/experiment_protocol.md) | [Agent Workflow](docs/agent_workflow.md)
 
-**Starting a research project?** Open the extracted workspace in your agent and ask it to read AGENTS.md, check the environment, register your model and reproduce the baseline. Review the report before approving formal training.
+## Let your agent create a research project
+
+Open an agent with terminal access in the directory where you want to store your project. Paste the entire prompt below. No manual download or extraction is needed.
+
+```text
+Create a compact research project named MyResearch under the current directory. If that path already exists, stop and tell me. Do not overwrite it.
+
+1. Save the absolute path of the current directory. Clone tag v0.5.0 from https://github.com/Trueuss/MVP_mlflow-view-process.git into a temporary directory.
+2. In the temporary checkout, follow the README to prepare an isolated build environment. Run scripts/init_project.py with --name MyResearch and pass the absolute path from step 1 to --path. Omit --full and --zip.
+3. Enter the new MyResearch directory, read its AGENTS.md and follow it to install dependencies in an isolated management environment. Check compatibility, the environment and evaluation status. Leave my training environment unchanged.
+4. Report the project path and check results. Once we confirm the model, dataset and evaluation settings, help me register the model and reproduce the candidate baseline. Submit the evaluation report and wait for my approval before freezing the protocol or starting formal experiments.
+```
 
 This repository maintains the engine and template generator together. A fresh research project contains four root files and four working directories, plus Git metadata when initialized locally.
 

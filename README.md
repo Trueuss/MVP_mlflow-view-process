@@ -4,9 +4,18 @@
 
 [English Documentation (README.en.md)](README.en.md) | [架构说明](docs/architecture.md) | [快速上手](docs/quickstart.md) | [评估协议](docs/experiment_protocol.md) | [Agent 工作流](docs/agent_workflow.md)
 
-**只想用 Agent 开始科研？** 解压精简模板，打开项目目录，把这句话发给 Agent。
+## 让 Agent 创建科研项目
 
-> 请阅读 AGENTS.md，检查环境，帮我接入模型和复现候选基线。提交评测报告，等我审核后再开展正式实验。
+在准备存放课题的目录中打开能运行终端命令的 Agent，复制下面整段提示词即可。无需手动下载或解压模板。
+
+```text
+请在当前目录下创建名为 MyResearch 的精简科研项目。如果同名路径已存在，请停止并告诉我，不要覆盖。
+
+1. 记下当前目录的绝对路径。将 https://github.com/Trueuss/MVP_mlflow-view-process.git 的 v0.5.0 标签克隆到临时目录。
+2. 在临时仓库中按 README 准备独立构建环境，使用 scripts/init_project.py 生成精简项目。--name 传 MyResearch，--path 传第一步记下的绝对路径。不要使用 --full 或 --zip。
+3. 进入生成的 MyResearch，阅读其中的 AGENTS.md，按指引在独立管理环境安装依赖并完成兼容性、环境和评测状态检查。不要修改我的训练环境。
+4. 告诉我项目路径和检查结果。确认模型、数据集和评测条件后，帮我接入模型并复现候选基线。提交评测报告，等我审核批准后再冻结协议、开展正式实验。
+```
 
 这个仓库同时维护框架和模板生成器。精简项目只保留四个文件与四个业务目录，另有本地 Git 元数据。查看[用户说明](docs/template/README.md)和[科研规范](docs/template/AGENTS.md)。
 
